@@ -583,18 +583,31 @@ router.post('/video', authMw, async (req, res) => {
 
 // POST /posts/:postId/comments
 router.post('/:postId/comments', authMw, async (req, res) => {
-  const { comment, audioUrl } = req.body;
+  const { comment, audioUrl, parentCommentId } = req.body;
   const postId = req.params.postId;
   try {
     const username = await getUsername(req.user.id);
+    // parentCommentId threads this under a specific comment (shown nested,
+    // collapsible) rather than as another flat top-level comment on the
+    // post — null means a plain top-level comment, same as before this
+    // existed. Only trusted if it's actually a comment on this same post.
+    let parentId = null;
+    if (parentCommentId) {
+      const parentR = await pool.query(
+        'SELECT id FROM posts WHERE id = $1 AND previous_post_id = $2 AND is_reply = TRUE',
+        [parentCommentId, postId]
+      );
+      parentId = parentR.rows[0]?.id || null;
+    }
     const r = await pool.query(
-      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, audio_content, is_reply, previous_post_id, is_published)
-       VALUES ($1,$2,$3,$4,$5,TRUE,$6,TRUE) RETURNING *`,
+      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, audio_content, is_reply, previous_post_id, parent_comment_id, is_published)
+       VALUES ($1,$2,$3,$4,$5,TRUE,$6,$7,TRUE) RETURNING *`,
       [req.user.id, username,
        audioUrl ? 'audio' : 'text',
        comment || '',
        audioUrl || null,
-       postId]
+       postId,
+       parentId]
     );
     const created = r.rows[0];
     await syncHashtags(created.id, extractHashtags(comment));

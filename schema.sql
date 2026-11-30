@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS repost_of UUID REFERENCES posts(id) ON DELETE SET NULL;
+-- A reply's previous_post_id always points at the ORIGINAL post (so a flat
+-- "all comments on this post" query stays a single simple WHERE), but that
+-- alone can't say which specific comment it's threaded under — every reply
+-- rendered as its own flat top-level comment instead of nesting. NULL means
+-- "a top-level comment on the post itself", same as before this column
+-- existed.
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS parent_comment_id UUID REFERENCES posts(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_posts_parent_comment ON posts(parent_comment_id) WHERE parent_comment_id IS NOT NULL;
 -- Trending admin controls — deliberately separate from like_count/share_count
 -- (real engagement) so "Boost"/"Remove" never falsifies those numbers.
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS trending_boost    INT     NOT NULL DEFAULT 0;
