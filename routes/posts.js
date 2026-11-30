@@ -71,10 +71,19 @@ async function resolveMentionUsernames(candidates) {
   for (const phrase of candidates || []) {
     const words = phrase.toLowerCase().split(/\s+/).filter(Boolean);
     for (let n = words.length; n >= 1; n--) {
-      const candidate = words.slice(0, n).join('_');
-      if (!tried.has(candidate)) {
-        tried.add(candidate);
-        toLookUp.add(candidate);
+      const slice = words.slice(0, n);
+      // Usernames in this app aren't forced into underscore-only handles —
+      // registration allows spaces (e.g. "Green Ranger") — so a mention
+      // typed with spaces could be either the literal username or someone
+      // typing underscores as spaces. Only trying the underscore-joined
+      // form meant every space-containing username silently never matched
+      // at all: no notification, no mention count, nothing.
+      const joined = [slice.join('_'), slice.join(' ')];
+      for (const candidate of joined) {
+        if (!tried.has(candidate)) {
+          tried.add(candidate);
+          toLookUp.add(candidate);
+        }
       }
     }
   }
