@@ -307,6 +307,13 @@ CREATE TABLE IF NOT EXISTS emojis (
 );
 CREATE INDEX IF NOT EXISTS idx_emojis_name ON emojis(name);
 
+-- 'chat' = general inline/composer emoji library (unlimited). 'reaction' =
+-- the curated set shown in the comment/post reaction picker — capped at 6
+-- (enforced in routes/admin.js, not here) so it stays a fixed, scannable
+-- row like Facebook's reaction bar, admin-swappable instead of hardcoded.
+ALTER TABLE emojis ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'chat';
+CREATE INDEX IF NOT EXISTS idx_emojis_category ON emojis(category);
+
 -- ─── EVENTS (Discover/Explore "Events" tab) ──────────────────────────────────
 CREATE TABLE IF NOT EXISTS events (
   id                    UUID        PRIMARY KEY DEFAULT gen_random_uuid(),

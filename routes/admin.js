@@ -1163,6 +1163,36 @@ router.delete('/emojis/:id', requirePermission('contentDelete'), async (req, res
   }
 });
 
+// Moves an emoji between the general 'chat' library and the curated
+// 'reaction' set shown in the comment/post reaction picker. Capped at 6
+// reaction slots — swapping one out means unsetting the old one first,
+// same as the admin dashboard's own "6/6 used" UI enforces.
+router.put('/emojis/:id/category', requirePermission('contentView'), async (req, res) => {
+  const category = req.body?.category === 'reaction' ? 'reaction' : 'chat';
+  try {
+    if (category === 'reaction') {
+      const countR = await pool.query(
+        `SELECT COUNT(*)::int AS c FROM emojis WHERE category = 'reaction' AND id <> $1`,
+        [req.params.id]
+      );
+      if (countR.rows[0].c >= 6) {
+        return res.status(422).json({
+          errors: { detail: 'Only 6 emojis can be reactions at once — remove one first.' },
+        });
+      }
+    }
+    const r = await pool.query('UPDATE emojis SET category = $1 WHERE id = $2 RETURNING *', [
+      category,
+      req.params.id,
+    ]);
+    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
+    logAudit(req, 'SET_EMOJI_CATEGORY', 'emoji', req.params.id, { category });
+    return res.json({ data: r.rows[0] });
+  } catch (e) {
+    return res.status(500).json({ errors: { detail: e.message } });
+  }
+});
+
 // ─── STICKERS (moderation) ────────────────────────────────────────────────────
 // Shared stickers sit in a pending-approval queue (is_shared=TRUE,
 // approved=FALSE) until an admin reviews them here — the safety stopgap for
