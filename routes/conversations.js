@@ -1,4 +1,4 @@
-const router = require('express').Router();
+ const router = require('express').Router();
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 const { v4: uuidv4 } = require('uuid');
@@ -64,6 +64,21 @@ router.get('/', authMw, async (req, res) => {
     const convIds = cpR.rows.map((r) => r.conversation_id);
     if (!convIds.length) return res.json({ data: { result: [] } });
 
+    // A conversation with no conversation_user_settings row yet (never
+    // opened its settings, never changed anything) used to fall back to a
+    // hardcoded green/mixed/off default — ignoring the account-level
+    // defaults the user actually set in Chat Settings. New chats now start
+    // from those instead, same as a brand-new per-chat override would.
+    const profileDefaultsR = await pool.query(
+      'SELECT default_chat_theme_index, default_disappearing FROM profiles WHERE user_id = $1',
+      [req.user.id]
+    );
+    const accountDefaults = {
+      ...defaultSettings,
+      theme_index: profileDefaultsR.rows[0]?.default_chat_theme_index ?? defaultSettings.theme_index,
+      disappearing: profileDefaultsR.rows[0]?.default_disappearing || defaultSettings.disappearing,
+    };
+
     const result = await Promise.all(
       convIds.map(async (convId) => {
         const [partR, msgR, settingsR, otherSettingsR, unreadR] = await Promise.all([
@@ -108,7 +123,7 @@ router.get('/', authMw, async (req, res) => {
             [convId, req.user.id]
           ),
         ]);
-        const settings = settingsR.rows[0] || defaultSettings;
+        const settings = settingsR.rows[0] || accountDefaults;
         const otherChatMode = otherSettingsR.rows.length === 1
           ? (otherSettingsR.rows[0].chat_mode || defaultSettings.chat_mode)
           : null;
@@ -170,7 +185,22 @@ router.get('/:convId/settings', authMw, async (req, res) => {
        WHERE conversation_id = $1 AND user_id = $2`,
       [req.params.convId, req.user.id]
     );
-    return res.json({ data: r.rows[0] || defaultSettings });
+    if (r.rows.length) return res.json({ data: r.rows[0] });
+
+    // No per-conversation override yet — fall back to the account-level
+    // defaults from Chat Settings instead of the hardcoded green/mixed/off
+    // default, same as the conversation list does.
+    const profileDefaultsR = await pool.query(
+      'SELECT default_chat_theme_index, default_disappearing FROM profiles WHERE user_id = $1',
+      [req.user.id]
+    );
+    return res.json({
+      data: {
+        ...defaultSettings,
+        theme_index: profileDefaultsR.rows[0]?.default_chat_theme_index ?? defaultSettings.theme_index,
+        disappearing: profileDefaultsR.rows[0]?.default_disappearing || defaultSettings.disappearing,
+      },
+    });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
