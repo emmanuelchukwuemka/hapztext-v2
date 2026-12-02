@@ -294,6 +294,17 @@ CREATE TABLE IF NOT EXISTS sticker_hides (
   PRIMARY KEY (sticker_id, user_id)
 );
 
+-- "Delete" on a message you didn't send only removes it from your own
+-- view ("delete for me") — the sender is the only one who can delete a
+-- message for everyone (see DELETE /conversations/:id/messages/:id,
+-- sender-only). Same per-viewer-hide pattern as sticker_hides.
+CREATE TABLE IF NOT EXISTS message_hides (
+  message_id UUID        NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (message_id, user_id)
+);
+
 -- ─── CUSTOM EMOJIS (chat) ─────────────────────────────────────────────────────
 -- Admin-managed library replacing the old hardcoded bundled-asset list, so
 -- new emojis can be added/renamed/blurred/removed without an app release.

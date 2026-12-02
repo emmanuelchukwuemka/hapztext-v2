@@ -389,9 +389,10 @@ router.get('/:convId/messages', authMw, async (req, res) => {
        FROM messages m
        LEFT JOIN profiles p ON p.user_id = m.previous_message_sender_id
        LEFT JOIN profiles p2 ON p2.user_id = m.previous_message_sender_id_2
-       WHERE m.conversation_id = $1
+       LEFT JOIN message_hides mh ON mh.message_id = m.id AND mh.user_id = $4
+       WHERE m.conversation_id = $1 AND mh.message_id IS NULL
        ORDER BY m.created_at DESC LIMIT $2 OFFSET $3`,
-      [req.params.convId, size, offset]
+      [req.params.convId, size, offset, req.user.id]
     );
     // A view-once media message stops being servable to anyone but its
     // sender the instant it's been consumed — the row stays for history,
@@ -568,6 +569,29 @@ router.delete('/:convId/messages/:messageId', authMw, async (req, res) => {
       [req.params.messageId, req.params.convId, req.user.id]
     );
     if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Message not found' } });
+    return res.json({ success: true });
+  } catch (e) {
+    return res.status(500).json({ errors: { detail: e.message } });
+  }
+});
+
+// POST /conversations/:convId/messages/:messageId/hide — "delete for me" on
+// someone else's message: any participant can do this (unlike the
+// sender-only hard DELETE above), and it only ever removes it from this
+// one viewer's own message list.
+router.post('/:convId/messages/:messageId/hide', authMw, async (req, res) => {
+  try {
+    const check = await pool.query(
+      'SELECT 1 FROM conversation_participants WHERE conversation_id = $1 AND user_id = $2',
+      [req.params.convId, req.user.id]
+    );
+    if (!check.rows.length)
+      return res.status(403).json({ errors: { detail: 'Not a participant' } });
+
+    await pool.query(
+      'INSERT INTO message_hides (message_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      [req.params.messageId, req.user.id]
+    );
     return res.json({ success: true });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
