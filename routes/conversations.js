@@ -558,17 +558,33 @@ router.put('/:convId/messages/:messageId', authMw, async (req, res) => {
   }
 });
 
-// DELETE /conversations/:convId/messages/:messageId — sender only, matching
-// the long-press "Delete" menu (which only ever offers this on your own
-// messages) and the auto-clear sweep (which only deletes its own out-of-
-// window sends server-side for the same reason).
+// DELETE /conversations/:convId/messages/:messageId — "delete for everyone",
+// sender only, and only within 20 minutes of sending (matches the "Delete
+// for everyone" option in the long-press menu; past that window only
+// "delete for me" — POST .../hide below — is offered). Client already
+// hides the option past 20 minutes, but that's trivially bypassable, so the
+// real deadline is enforced here same as the 10-minute edit window above.
 router.delete('/:convId/messages/:messageId', authMw, async (req, res) => {
   try {
     const r = await pool.query(
-      'DELETE FROM messages WHERE id = $1 AND conversation_id = $2 AND sender_id = $3 RETURNING id',
+      `DELETE FROM messages
+       WHERE id = $1 AND conversation_id = $2 AND sender_id = $3
+         AND created_at > NOW() - INTERVAL '20 minutes'
+       RETURNING id`,
       [req.params.messageId, req.params.convId, req.user.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Message not found' } });
+    if (!r.rows.length) {
+      const existsR = await pool.query(
+        'SELECT 1 FROM messages WHERE id = $1 AND conversation_id = $2 AND sender_id = $3',
+        [req.params.messageId, req.params.convId, req.user.id]
+      );
+      if (existsR.rows.length) {
+        return res.status(422).json({
+          errors: { detail: 'The 20-minute "delete for everyone" window for this message has passed' },
+        });
+      }
+      return res.status(404).json({ errors: { detail: 'Message not found' } });
+    }
     return res.json({ success: true });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
