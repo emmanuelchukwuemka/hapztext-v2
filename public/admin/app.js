@@ -4,6 +4,7 @@
   let me = null;
   let currentScreen = 'dashboard';
   let contentFilter = 'all';
+  let emojiCategoryFilter = 'chat';
   let stickerStatus = 'pending';
   let trendingPeriod = '24h';
   let callsTab = 'active';
@@ -552,31 +553,49 @@
     });
   }
 
+  const EMOJI_CATEGORY_LABELS = { chat: 'Chat', comment: 'Comment', reaction: 'Reaction' };
+  let allEmojis = [];
+
+  $$('#emojiCategoryFilters .filter-chip').forEach((chip) => chip.addEventListener('click', () => {
+    emojiCategoryFilter = chip.dataset.cat;
+    $$('#emojiCategoryFilters .filter-chip').forEach((c) => c.classList.toggle('active', c === chip));
+    renderEmojiGrid();
+  }));
+
   async function loadEmojis() {
     const grid = $('#emojiGrid');
     grid.innerHTML = '<div class="empty-note">Loading…</div>';
     try {
       const { result } = await api('/api/admin/emojis');
-      const reactionCount = result.filter((em) => em.category === 'reaction').length;
-      const counter = $('#emojiReactionCount');
-      if (counter) counter.textContent = `${reactionCount}/6 reaction slots used`;
-      grid.innerHTML = result.length ? result.map(emojiCardHtml).join('') : '<div class="empty-note">No emojis yet</div>';
-      result.forEach((em) => {
-        $(`#emoji-rename-${em.id}`)?.addEventListener('click', () => renameEmoji(em));
-        $(`#emoji-blur-${em.id}`)?.addEventListener('click', () => toggleBlurEmoji(em));
-        $(`#emoji-del-${em.id}`)?.addEventListener('click', () => deleteEmoji(em.id));
-        $(`#emoji-reaction-${em.id}`)?.addEventListener('click', () => toggleEmojiCategory(em));
-      });
+      allEmojis = result;
+      renderEmojiGrid();
     } catch (e) { toast(e.message, 'error'); }
   }
 
+  function renderEmojiGrid() {
+    const grid = $('#emojiGrid');
+    const reactionCount = allEmojis.filter((em) => em.category === 'reaction').length;
+    const counter = $('#emojiReactionCount');
+    if (counter) counter.textContent = `${reactionCount}/6 reaction slots used`;
+    const shown = allEmojis.filter((em) => (em.category || 'chat') === emojiCategoryFilter);
+    grid.innerHTML = shown.length ? shown.map(emojiCardHtml).join('') : '<div class="empty-note">Nothing in this category yet</div>';
+    shown.forEach((em) => {
+      $(`#emoji-rename-${em.id}`)?.addEventListener('click', () => renameEmoji(em));
+      $(`#emoji-blur-${em.id}`)?.addEventListener('click', () => toggleBlurEmoji(em));
+      $(`#emoji-del-${em.id}`)?.addEventListener('click', () => deleteEmoji(em.id));
+      for (const cat of Object.keys(EMOJI_CATEGORY_LABELS)) {
+        $(`#emoji-cat-${cat}-${em.id}`)?.addEventListener('click', () => setEmojiCategory(em, cat));
+      }
+    });
+  }
+
   function emojiCardHtml(em) {
-    const isReaction = em.category === 'reaction';
+    const cat = em.category || 'chat';
     return `
       <div class="content-card">
         <div class="preview" style="${em.is_blurred ? 'filter:blur(10px)' : ''}">
           <img src="${em.image_url}" />
-          ${isReaction ? '<div class="preview-badge"><i class="fas fa-face-smile"></i> Reaction</div>' : ''}
+          ${cat !== 'chat' ? `<div class="preview-badge"><i class="fas fa-face-smile"></i> ${EMOJI_CATEGORY_LABELS[cat]}</div>` : ''}
         </div>
         <div class="body">
           <div class="by">[e:${escapeHtml(em.name)}]</div>
@@ -584,21 +603,21 @@
             <button class="btn btn-outline" style="flex:1" id="emoji-rename-${em.id}"><i class="fas fa-pen"></i></button>
             <button class="btn btn-outline" style="flex:1" id="emoji-blur-${em.id}"><i class="fas fa-eye${em.is_blurred ? '' : '-slash'}"></i></button>
           </div>
-          <button class="btn ${isReaction ? 'btn-orange' : 'btn-outline'}" style="width:100%; margin-bottom:8px" id="emoji-reaction-${em.id}">
-            <i class="fas fa-face-smile"></i> ${isReaction ? 'Remove from reactions' : 'Set as reaction'}
-          </button>
+          <div style="display:flex; gap:4px; margin-bottom:8px">
+            ${Object.entries(EMOJI_CATEGORY_LABELS).map(([k, label]) => `
+              <button class="btn ${cat === k ? 'btn-orange' : 'btn-outline'}" style="flex:1; padding:6px 4px; font-size:11px" id="emoji-cat-${k}-${em.id}">${label}</button>
+            `).join('')}
+          </div>
           <button class="btn btn-red" id="emoji-del-${em.id}"><i class="fas fa-trash"></i> Delete</button>
         </div>
       </div>`;
   }
 
-  async function toggleEmojiCategory(em) {
+  async function setEmojiCategory(em, category) {
+    if (em.category === category) return;
     try {
-      await api(`/api/admin/emojis/${em.id}/category`, {
-        method: 'PUT',
-        body: { category: em.category === 'reaction' ? 'chat' : 'reaction' },
-      });
-      toast(em.category === 'reaction' ? 'Removed from reactions' : 'Set as reaction', 'success');
+      await api(`/api/admin/emojis/${em.id}/category`, { method: 'PUT', body: { category } });
+      toast(`Moved to ${EMOJI_CATEGORY_LABELS[category]}`, 'success');
       loadEmojis();
     } catch (e) { toast(e.message, 'error'); }
   }

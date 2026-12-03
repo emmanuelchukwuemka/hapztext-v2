@@ -1167,8 +1167,12 @@ router.delete('/emojis/:id', requirePermission('contentDelete'), async (req, res
 // 'reaction' set shown in the comment/post reaction picker. Capped at 6
 // reaction slots — swapping one out means unsetting the old one first,
 // same as the admin dashboard's own "6/6 used" UI enforces.
+// Three categories: 'chat' (main composer library), 'comment' (comment
+// composer's own separate library), 'reaction' (the capped-at-6 reaction
+// picker for both posts and comments). An emoji belongs to exactly one.
+const EMOJI_CATEGORIES = ['chat', 'comment', 'reaction'];
 router.put('/emojis/:id/category', requirePermission('contentView'), async (req, res) => {
-  const category = req.body?.category === 'reaction' ? 'reaction' : 'chat';
+  const category = EMOJI_CATEGORIES.includes(req.body?.category) ? req.body.category : 'chat';
   try {
     if (category === 'reaction') {
       const countR = await pool.query(
