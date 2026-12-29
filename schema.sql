@@ -1,8 +1,10 @@
 -- Hapzo Schema for MySQL 8.0
 -- Applied automatically on every boot by server.js's initializeDatabase()
--- (see db.js for how CREATE INDEX idempotency is handled — MySQL has no
--- "IF NOT EXISTS" for indexes, unlike CREATE TABLE/ALTER TABLE ADD COLUMN/
--- DROP TRIGGER, which all support it directly in 8.0).
+-- (see db.js for how idempotency is handled on re-runs). CREATE TABLE and
+-- DROP TRIGGER support "IF [NOT] EXISTS" directly, but MySQL — unlike
+-- MariaDB — has no "IF NOT EXISTS" for ADD COLUMN or any form of it for
+-- CREATE INDEX; those two instead rely on db.js's runSchema() catching and
+-- ignoring the specific "already exists" error on repeat boots.
 --
 -- All UUID primary/foreign keys are CHAR(36), generated application-side
 -- (uuidv4()) before insert — MySQL has no gen_random_uuid()-style column
@@ -45,15 +47,15 @@ CREATE TABLE IF NOT EXISTS profiles (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
-ALTER TABLE profiles ADD COLUMN IF NOT EXISTS phone_number TEXT;
+ALTER TABLE profiles ADD COLUMN phone_number TEXT;
 -- Account-level chat defaults (Settings screen) — applied to NEW
 -- conversations only, never retroactively to existing ones.
-ALTER TABLE profiles ADD COLUMN IF NOT EXISTS default_chat_theme_index INT NOT NULL DEFAULT 0;
-ALTER TABLE profiles ADD COLUMN IF NOT EXISTS default_disappearing VARCHAR(32) NOT NULL DEFAULT 'off';
+ALTER TABLE profiles ADD COLUMN default_chat_theme_index INT NOT NULL DEFAULT 0;
+ALTER TABLE profiles ADD COLUMN default_disappearing VARCHAR(32) NOT NULL DEFAULT 'off';
 -- NULL = off. A conversation whose last message is older than this many
 -- days gets auto-hidden from the chat list (same hidden_at mechanism as
 -- manually deleting a chat) — swept client-side on chat-list load.
-ALTER TABLE profiles ADD COLUMN IF NOT EXISTS auto_delete_chats_after_days INT;
+ALTER TABLE profiles ADD COLUMN auto_delete_chats_after_days INT;
 
 -- ─── FOLLOWS ──────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS user_follows (
@@ -97,13 +99,13 @@ CREATE TABLE IF NOT EXISTS posts (
 -- rendered as its own flat top-level comment instead of nesting. NULL means
 -- "a top-level comment on the post itself", same as before this column
 -- existed.
-ALTER TABLE posts ADD COLUMN IF NOT EXISTS parent_comment_id CHAR(36);
+ALTER TABLE posts ADD COLUMN parent_comment_id CHAR(36);
 -- Trending admin controls — deliberately separate from like_count/share_count
 -- (real engagement) so "Boost"/"Remove" never falsifies those numbers.
-ALTER TABLE posts ADD COLUMN IF NOT EXISTS trending_boost    INT     NOT NULL DEFAULT 0;
-ALTER TABLE posts ADD COLUMN IF NOT EXISTS trending_excluded BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE posts ADD COLUMN trending_boost    INT     NOT NULL DEFAULT 0;
+ALTER TABLE posts ADD COLUMN trending_excluded BOOLEAN NOT NULL DEFAULT FALSE;
 -- Tagging a friend in a post (distinct from @mentions in the text itself).
-ALTER TABLE posts ADD COLUMN IF NOT EXISTS tagged_user_id CHAR(36);
+ALTER TABLE posts ADD COLUMN tagged_user_id CHAR(36);
 
 -- ─── MEDIA FILES ──────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS media_files (
@@ -141,7 +143,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
-ALTER TABLE notifications ADD COLUMN IF NOT EXISTS read_at DATETIME;
+ALTER TABLE notifications ADD COLUMN read_at DATETIME;
 
 -- ─── CONVERSATIONS ────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS conversations (
@@ -182,28 +184,28 @@ CREATE TABLE IF NOT EXISTS messages (
   FOREIGN KEY (previous_message_sender_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at DATETIME;
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
+ALTER TABLE messages ADD COLUMN edited_at DATETIME;
+ALTER TABLE messages ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
 -- Set on system-generated 'post_share' messages ("X uploaded a picture"),
 -- pointing at the post to open when the user taps "View" in the chat.
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS related_post_id CHAR(36);
+ALTER TABLE messages ADD COLUMN related_post_id CHAR(36);
 -- View-once media (WhatsApp-style): once the recipient opens it,
 -- view_once_consumed_at is stamped and the media_url stops being served.
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS view_once BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS view_once_consumed_at DATETIME;
+ALTER TABLE messages ADD COLUMN view_once BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE messages ADD COLUMN view_once_consumed_at DATETIME;
 -- Disappearing messages: set at send time from the sender's "Disappearing
 -- Messages" chat setting; once past, GET /messages simply stops returning it.
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS disappear_at DATETIME;
+ALTER TABLE messages ADD COLUMN disappear_at DATETIME;
 -- Multi-reply (WhatsApp-style "reply to up to 2 messages at once"): the
 -- first quote still uses the original previous_message_* columns above,
 -- this is only the optional second one.
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS previous_message_id_2 CHAR(36);
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS previous_message_content_2 TEXT;
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS previous_message_sender_id_2 CHAR(36);
+ALTER TABLE messages ADD COLUMN previous_message_id_2 CHAR(36);
+ALTER TABLE messages ADD COLUMN previous_message_content_2 TEXT;
+ALTER TABLE messages ADD COLUMN previous_message_sender_id_2 CHAR(36);
 -- Grouped multi-photo album (WhatsApp-style "send as one message, N
 -- photos") — stored as a JSON array of URLs (MySQL has no native array
 -- type, unlike Postgres's TEXT[]).
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_urls JSON;
+ALTER TABLE messages ADD COLUMN media_urls JSON;
 
 -- ─── MESSAGE READS (per-user) ────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS message_reads (
@@ -237,11 +239,11 @@ CREATE TABLE IF NOT EXISTS conversation_user_settings (
   FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
-ALTER TABLE conversation_user_settings ADD COLUMN IF NOT EXISTS auto_clear_enabled_at DATETIME;
+ALTER TABLE conversation_user_settings ADD COLUMN auto_clear_enabled_at DATETIME;
 -- "Delete chat" (per-user, like WhatsApp) — hides it from this user's list
 -- until a newer message arrives; never touches the other participant's copy
 -- or the messages themselves. See GET / and DELETE /:convId below.
-ALTER TABLE conversation_user_settings ADD COLUMN IF NOT EXISTS hidden_at DATETIME;
+ALTER TABLE conversation_user_settings ADD COLUMN hidden_at DATETIME;
 
 -- ─── HASHTAGS + MENTIONS ─────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS hashtags (
@@ -279,7 +281,7 @@ CREATE TABLE IF NOT EXISTS post_views (
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
-ALTER TABLE posts ADD COLUMN IF NOT EXISTS view_count INT NOT NULL DEFAULT 0;
+ALTER TABLE posts ADD COLUMN view_count INT NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS post_bookmarks (
   post_id    CHAR(36)    NOT NULL,
@@ -307,9 +309,9 @@ CREATE TABLE IF NOT EXISTS stickers (
 -- approved=FALSE) before it appears in anyone else's public feed — the
 -- safety stopgap for user-submitted public images until real content
 -- scanning is wired up.
-ALTER TABLE stickers ADD COLUMN IF NOT EXISTS is_shared  BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE stickers ADD COLUMN IF NOT EXISTS approved   BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE stickers ADD COLUMN IF NOT EXISTS is_blurred BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stickers ADD COLUMN is_shared  BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stickers ADD COLUMN approved   BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stickers ADD COLUMN is_blurred BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Per-viewer hide for a shared sticker — like a muted word, this only
 -- removes it from this one viewer's public feed, never deletes it or
@@ -354,7 +356,7 @@ CREATE TABLE IF NOT EXISTS emojis (
 -- the comment/post reaction picker — capped at 6 (enforced in
 -- routes/admin.js, not here) so it stays a fixed, scannable row like
 -- Facebook's reaction bar, admin-swappable instead of hardcoded.
-ALTER TABLE emojis ADD COLUMN IF NOT EXISTS category VARCHAR(32) NOT NULL DEFAULT 'chat';
+ALTER TABLE emojis ADD COLUMN category VARCHAR(32) NOT NULL DEFAULT 'chat';
 
 -- ─── EVENTS (Discover/Explore "Events" tab) ──────────────────────────────────
 CREATE TABLE IF NOT EXISTS events (
@@ -421,16 +423,16 @@ CREATE TABLE IF NOT EXISTS event_comments (
 ) ENGINE=InnoDB;
 
 -- ─── ADMIN / MODERATION ─────────────────────────────────────────────────────
-ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin      BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned     BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS banned_at     DATETIME;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS banned_reason TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS ban_expires_at DATETIME; -- NULL = permanent (or not banned)
-ALTER TABLE users ADD COLUMN IF NOT EXISTS warnings_count INT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN is_admin      BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN is_banned     BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN banned_at     DATETIME;
+ALTER TABLE users ADD COLUMN banned_reason TEXT;
+ALTER TABLE users ADD COLUMN ban_expires_at DATETIME; -- NULL = permanent (or not banned)
+ALTER TABLE users ADD COLUMN warnings_count INT NOT NULL DEFAULT 0;
 -- Additive RBAC — every existing is_admin=true account defaults to 'master'
 -- with every permission on, so nothing that already works loses access.
-ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role VARCHAR(32); -- 'master' | 'staff' | 'auditor', NULL for non-admins
-ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_permissions JSON;
+ALTER TABLE users ADD COLUMN admin_role VARCHAR(32); -- 'master' | 'staff' | 'auditor', NULL for non-admins
+ALTER TABLE users ADD COLUMN admin_permissions JSON;
 UPDATE users SET admin_role = 'master' WHERE is_admin = TRUE AND admin_role IS NULL;
 UPDATE users SET admin_permissions = JSON_OBJECT(
   'dashboardView', TRUE,
@@ -446,8 +448,8 @@ UPDATE users SET admin_permissions = JSON_OBJECT(
 
 -- Random-call safety flags (Discover match queue enforces these live —
 -- see realtime/presence.js discover_join)
-ALTER TABLE users ADD COLUMN IF NOT EXISTS calls_restricted BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS calls_watched    BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN calls_restricted BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN calls_watched    BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS appeals (
   id               CHAR(36)    PRIMARY KEY,
@@ -541,15 +543,15 @@ CREATE TABLE IF NOT EXISTS calls (
   FOREIGN KEY (callee_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
-ALTER TABLE calls ADD COLUMN IF NOT EXISTS end_reason        TEXT;       -- 'user_hangup' | 'admin_action' | 'age_protection'
-ALTER TABLE calls ADD COLUMN IF NOT EXISTS ended_by          CHAR(36);
-ALTER TABLE calls ADD COLUMN IF NOT EXISTS reports_count     INT NOT NULL DEFAULT 0;
+ALTER TABLE calls ADD COLUMN end_reason        TEXT;       -- 'user_hangup' | 'admin_action' | 'age_protection'
+ALTER TABLE calls ADD COLUMN ended_by          CHAR(36);
+ALTER TABLE calls ADD COLUMN reports_count     INT NOT NULL DEFAULT 0;
 -- Real ages computed from profiles.birth_date at call time — this is what
 -- actually powers the age-safety alert, not a placeholder.
-ALTER TABLE calls ADD COLUMN IF NOT EXISTS caller_age        INT;
-ALTER TABLE calls ADD COLUMN IF NOT EXISTS callee_age        INT;
-ALTER TABLE calls ADD COLUMN IF NOT EXISTS age_alert         BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE calls ADD COLUMN IF NOT EXISTS age_alert_reason  TEXT;
+ALTER TABLE calls ADD COLUMN caller_age        INT;
+ALTER TABLE calls ADD COLUMN callee_age        INT;
+ALTER TABLE calls ADD COLUMN age_alert         BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE calls ADD COLUMN age_alert_reason  TEXT;
 
 -- ─── UPDATED_AT TRIGGERS ──────────────────────────────────────────────────────
 -- MySQL triggers set NEW.updated_at directly — no separate function needed,

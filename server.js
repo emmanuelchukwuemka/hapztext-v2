@@ -35,8 +35,18 @@ app.use('/stickers', require('./routes/stickers'));
 app.use('/emojis', require('./routes/emojis'));
 app.use('/media', require('./routes/media'));
 app.use('/reports', require('./routes/reports'));
-app.use('/api/admin', require('./routes/admin'));
-app.use('/admin', express.static(path.join(__dirname, 'public/admin')));
+// The dashboard's own JS calls its API at the absolute path "/api/admin/...".
+// Passenger forwards the mount prefix unstripped, so on a path-mounted
+// deployment (BASE_PATH set) the inner app only ever sees that prefix
+// already removed — i.e. "/admin/..." — while on a root-mounted deployment
+// (BASE_PATH unset) it sees the untouched "/api/admin/...". Static files are
+// registered *before* the API router at this same path (not a separate one)
+// so the dashboard's own login-page HTML/JS/CSS load without hitting the
+// router's blanket auth middleware — express.static calls next() for any
+// path that isn't a real file on disk, which is every actual API route.
+const adminMountPath = process.env.BASE_PATH ? '/admin' : '/api/admin';
+app.use(adminMountPath, express.static(path.join(__dirname, 'public/admin')));
+app.use(adminMountPath, require('./routes/admin'));
 
 app.use((err, req, res, _next) => {
   console.error(err);
