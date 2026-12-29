@@ -52,7 +52,7 @@ router.get('/', authMw, async (req, res) => {
          SELECT created_at FROM messages
          WHERE conversation_id = cp.conversation_id
          ORDER BY created_at DESC LIMIT 1
-       ) lm ON TRUE
+       ) AS lm ON TRUE
        LEFT JOIN conversations c ON c.id = cp.conversation_id
        LEFT JOIN conversation_user_settings cus
          ON cus.conversation_id = cp.conversation_id AND cus.user_id = cp.user_id
@@ -112,7 +112,7 @@ router.get('/', authMw, async (req, res) => {
             [convId, req.user.id]
           ),
           pool.query(
-            `SELECT COUNT(*)::int AS cnt
+            `SELECT COUNT(*) AS cnt
              FROM messages m
              WHERE m.conversation_id = $1
                AND m.sender_id <> $2
@@ -159,7 +159,7 @@ router.delete('/:convId', authMw, async (req, res) => {
     await pool.query(
       `INSERT INTO conversation_user_settings (conversation_id, user_id, hidden_at)
        VALUES ($1,$2,NOW())
-       ON CONFLICT (conversation_id, user_id) DO UPDATE SET hidden_at = NOW(), updated_at = NOW()`,
+       ON DUPLICATE KEY UPDATE hidden_at = NOW(), updated_at = NOW()`,
       [req.params.convId, req.user.id]
     );
     return res.json({ success: true });
@@ -235,47 +235,34 @@ router.put('/:convId/settings', authMw, async (req, res) => {
     // anything omitted, so changing just the chat mode silently reset the
     // theme/disappearing/auto-clear settings back to defaults every time.
     // COALESCE against the existing row (falling back to hardcoded defaults
-    // only for a brand-new row) fixes that.
-    //
-    // Every $N below is explicitly cast. Without that, Postgres has to
-    // infer each parameter's type from how it's used across the whole
-    // query — and with the same parameter reused inside both a VALUES list
-    // and an ON CONFLICT DO UPDATE SET (one COALESCE per clause), it was
-    // guessing wrong (defaulting nulls to `text`) and throwing
-    // "column X is of type boolean but expression is of type text" —
-    // caught by the outer try/catch and silently swallowed by the client's
-    // fire-and-forget save call. Net effect: no chat setting (theme, chat
-    // type, disappearing messages) has actually persisted since this route
-    // was written — confirmed directly, every row in the table still has
-    // its original default values no matter how many times it's resaved.
-    const r = await pool.query(
+    // only for a brand-new row) fixes that. The existing row's own columns
+    // are referenced unqualified (bare `pinned`, not `table.pinned`) since
+    // that's how MySQL's ON DUPLICATE KEY UPDATE exposes the pre-update row.
+    await pool.query(
       `INSERT INTO conversation_user_settings
         (conversation_id, user_id, pinned, muted, chat_mode, disappearing, auto_clear_enabled,
          auto_clear_start, auto_clear_end, auto_clear_enabled_at, theme_index, notification_tone)
        VALUES
         ($1,$2,
-         COALESCE($3::boolean, $14::boolean), COALESCE($4::boolean, $15::boolean),
-         COALESCE($5::text, $16::text), COALESCE($6::text, $17::text),
-         COALESCE($7::boolean, $18::boolean), $8::text, $9::text, $12::timestamptz,
-         COALESCE($10::integer, $19::integer), $11::text)
-       ON CONFLICT (conversation_id, user_id)
-       DO UPDATE SET
-        pinned = COALESCE($3::boolean, conversation_user_settings.pinned),
-        muted = COALESCE($4::boolean, conversation_user_settings.muted),
-        chat_mode = COALESCE($5::text, conversation_user_settings.chat_mode),
-        disappearing = COALESCE($6::text, conversation_user_settings.disappearing),
-        auto_clear_enabled = COALESCE($7::boolean, conversation_user_settings.auto_clear_enabled),
-        auto_clear_start = COALESCE($8::text, conversation_user_settings.auto_clear_start),
-        auto_clear_end = COALESCE($9::text, conversation_user_settings.auto_clear_end),
+         COALESCE($3, $14), COALESCE($4, $15),
+         COALESCE($5, $16), COALESCE($6, $17),
+         COALESCE($7, $18), $8, $9, $12,
+         COALESCE($10, $19), $11)
+       ON DUPLICATE KEY UPDATE
+        pinned = COALESCE($3, pinned),
+        muted = COALESCE($4, muted),
+        chat_mode = COALESCE($5, chat_mode),
+        disappearing = COALESCE($6, disappearing),
+        auto_clear_enabled = COALESCE($7, auto_clear_enabled),
+        auto_clear_start = COALESCE($8, auto_clear_start),
+        auto_clear_end = COALESCE($9, auto_clear_end),
         auto_clear_enabled_at = CASE
-          WHEN $13::boolean = TRUE THEN NULL
-          ELSE COALESCE($12::timestamptz, conversation_user_settings.auto_clear_enabled_at)
+          WHEN $13 = TRUE THEN NULL
+          ELSE COALESCE($12, auto_clear_enabled_at)
         END,
-        theme_index = COALESCE($10::integer, conversation_user_settings.theme_index),
-        notification_tone = COALESCE($11::text, conversation_user_settings.notification_tone),
-        updated_at = NOW()
-       RETURNING pinned, muted, chat_mode, disappearing, auto_clear_enabled,
-                 auto_clear_start, auto_clear_end, auto_clear_enabled_at, theme_index, notification_tone`,
+        theme_index = COALESCE($10, theme_index),
+        notification_tone = COALESCE($11, notification_tone),
+        updated_at = NOW()`,
       [
         req.params.convId,
         req.user.id,
@@ -298,7 +285,13 @@ router.put('/:convId/settings', authMw, async (req, res) => {
         defaultSettings.theme_index,
       ]
     );
-    return res.json({ success: true, data: r.rows[0] });
+    const saved = await pool.query(
+      `SELECT pinned, muted, chat_mode, disappearing, auto_clear_enabled,
+              auto_clear_start, auto_clear_end, auto_clear_enabled_at, theme_index, notification_tone
+       FROM conversation_user_settings WHERE conversation_id = $1 AND user_id = $2`,
+      [req.params.convId, req.user.id]
+    );
+    return res.json({ success: true, data: saved.rows[0] });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -343,7 +336,7 @@ router.post('/', authMw, async (req, res) => {
     );
     for (const id of ids) {
       await pool.query(
-        'INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+        'INSERT IGNORE INTO conversation_participants (conversation_id, user_id) VALUES ($1,$2)',
         [convId, id]
       );
     }
@@ -479,17 +472,18 @@ router.post('/:convId/messages', authMw, async (req, res) => {
     // first one for any older client/query that only ever reads the
     // singular column.
     const urlList = Array.isArray(mediaUrls) && mediaUrls.length ? mediaUrls : null;
-    const r = await pool.query(
+    const messageId = uuidv4();
+    await pool.query(
       `INSERT INTO messages
-         (conversation_id, sender_id, message_type, text_content, media_url, media_urls, is_reply,
+         (id, conversation_id, sender_id, message_type, text_content, media_url, media_urls, is_reply,
           previous_message_id, previous_message_content, previous_message_sender_id,
           previous_message_id_2, previous_message_content_2, previous_message_sender_id_2,
           view_once, disappear_at, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'sent') RETURNING *`,
-      [req.params.convId, req.user.id,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'sent')`,
+      [messageId, req.params.convId, req.user.id,
        type || 'text', text || '',
        urlList ? urlList[0] : (mediaUrl || null),
-       urlList,
+       urlList ? JSON.stringify(urlList) : null,
        isReply || false,
        previousMessageId || null,
        quote1.content,
@@ -500,22 +494,24 @@ router.post('/:convId/messages', authMw, async (req, res) => {
        viewOnce === true,
        disappearAt]
     );
+    const saved = (await pool.query('SELECT * FROM messages WHERE id = $1', [messageId])).rows[0];
 
     const actorR = await pool.query('SELECT username FROM profiles WHERE user_id = $1', [req.user.id]);
     const actorUsername = actorR.rows[0]?.username || 'Someone';
     for (const userId of others) {
-      await pool.query(`INSERT INTO notifications (user_id, type, payload) VALUES ($1,'chat_message',$2)`, [
+      await pool.query(`INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'chat_message',$3)`, [
+        uuidv4(),
         userId,
         JSON.stringify({
           actor_id: req.user.id,
           actor_username: actorUsername,
           conversation_id: req.params.convId,
-          message_id: r.rows[0].id,
+          message_id: saved.id,
           message: `${actorUsername} sent you a message`,
         }),
       ]);
     }
-    return res.json({ success: true, data: r.rows[0] });
+    return res.json({ success: true, data: saved });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -538,11 +534,10 @@ router.put('/:convId/messages/:messageId', authMw, async (req, res) => {
       `UPDATE messages
        SET text_content = $1, edited_at = NOW(), updated_at = NOW()
        WHERE id = $2 AND conversation_id = $3 AND sender_id = $4
-         AND created_at > NOW() - INTERVAL '10 minutes'
-       RETURNING *`,
+         AND created_at > NOW() - INTERVAL 10 MINUTE`,
       [text || '', req.params.messageId, req.params.convId, req.user.id]
     );
-    if (!r.rows.length) {
+    if (!r.rowCount) {
       const existsR = await pool.query(
         'SELECT 1 FROM messages WHERE id = $1 AND conversation_id = $2 AND sender_id = $3',
         [req.params.messageId, req.params.convId, req.user.id]
@@ -552,7 +547,8 @@ router.put('/:convId/messages/:messageId', authMw, async (req, res) => {
       }
       return res.status(404).json({ errors: { detail: 'Message not found' } });
     }
-    return res.json({ success: true, data: r.rows[0] });
+    const updated = (await pool.query('SELECT * FROM messages WHERE id = $1', [req.params.messageId])).rows[0];
+    return res.json({ success: true, data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -569,11 +565,10 @@ router.delete('/:convId/messages/:messageId', authMw, async (req, res) => {
     const r = await pool.query(
       `DELETE FROM messages
        WHERE id = $1 AND conversation_id = $2 AND sender_id = $3
-         AND created_at > NOW() - INTERVAL '20 minutes'
-       RETURNING id`,
+         AND created_at > NOW() - INTERVAL 20 MINUTE`,
       [req.params.messageId, req.params.convId, req.user.id]
     );
-    if (!r.rows.length) {
+    if (!r.rowCount) {
       const existsR = await pool.query(
         'SELECT 1 FROM messages WHERE id = $1 AND conversation_id = $2 AND sender_id = $3',
         [req.params.messageId, req.params.convId, req.user.id]
@@ -605,7 +600,7 @@ router.post('/:convId/messages/:messageId/hide', authMw, async (req, res) => {
       return res.status(403).json({ errors: { detail: 'Not a participant' } });
 
     await pool.query(
-      'INSERT INTO message_hides (message_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      'INSERT IGNORE INTO message_hides (message_id, user_id) VALUES ($1,$2)',
       [req.params.messageId, req.user.id]
     );
     return res.json({ success: true });
@@ -632,16 +627,16 @@ router.post('/:convId/messages/:messageId/view-once', authMw, async (req, res) =
       `UPDATE messages
        SET view_once_consumed_at = NOW()
        WHERE id = $1 AND conversation_id = $2 AND view_once = TRUE
-         AND sender_id != $3 AND view_once_consumed_at IS NULL
-       RETURNING media_url`,
+         AND sender_id != $3 AND view_once_consumed_at IS NULL`,
       [req.params.messageId, req.params.convId, req.user.id]
     );
-    if (!r.rows.length) {
+    if (!r.rowCount) {
       // Either not a view-once message, already consumed, or the sender
       // trying to "view" their own send — nothing to reveal in any case.
       return res.status(410).json({ errors: { detail: 'No longer available' } });
     }
-    return res.json({ success: true, data: { mediaUrl: r.rows[0].media_url } });
+    const mediaR = await pool.query('SELECT media_url FROM messages WHERE id = $1', [req.params.messageId]);
+    return res.json({ success: true, data: { mediaUrl: mediaR.rows[0].media_url } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -670,13 +665,13 @@ router.put('/:convId/read-all', authMw, async (req, res) => {
     );
     const ids = unreadR.rows.map((r) => r.id);
     if (ids.length) {
+      const placeholders = ids.map((_, i) => `($${i * 2 + 1},$${i * 2 + 2})`).join(',');
+      const params = ids.flatMap((id) => [id, req.user.id]);
       await pool.query(
-        `INSERT INTO message_reads (message_id, user_id)
-         SELECT UNNEST($1::uuid[]), $2
-         ON CONFLICT DO NOTHING`,
-        [ids, req.user.id]
+        `INSERT IGNORE INTO message_reads (message_id, user_id) VALUES ${placeholders}`,
+        params
       );
-      await pool.query('UPDATE messages SET status = $1 WHERE id = ANY($2)', ['read', ids]);
+      await pool.query('UPDATE messages SET status = $1 WHERE id IN ($2)', ['read', ids]);
     }
     return res.json({ success: true, data: { markedCount: ids.length } });
   } catch (e) {
@@ -689,14 +684,14 @@ router.put('/:convId/messages/read', authMw, async (req, res) => {
   const { messageIds } = req.body;
   try {
     if (messageIds?.length) {
+      const placeholders = messageIds.map((_, i) => `($${i * 2 + 1},$${i * 2 + 2})`).join(',');
+      const params = messageIds.flatMap((id) => [id, req.user.id]);
       await pool.query(
-        `INSERT INTO message_reads (message_id, user_id)
-         SELECT UNNEST($1::uuid[]), $2
-         ON CONFLICT DO NOTHING`,
-        [messageIds, req.user.id]
+        `INSERT IGNORE INTO message_reads (message_id, user_id) VALUES ${placeholders}`,
+        params
       );
       await pool.query(
-        'UPDATE messages SET status = $1 WHERE id = ANY($2) AND conversation_id = $3',
+        'UPDATE messages SET status = $1 WHERE id IN ($2) AND conversation_id = $3',
         ['read', messageIds, req.params.convId]
       );
     }

@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 
@@ -28,16 +29,17 @@ router.post('/register', async (req, res) => {
 
   try {
     const hash = await bcrypt.hash(password, 12);
-    const ur = await pool.query(
-      'INSERT INTO users (email, username, password_hash) VALUES ($1,$2,$3) RETURNING id, email, username',
-      [email.toLowerCase().trim(), username.trim(), hash]
+    const userId = uuidv4();
+    const user = { id: userId, email: email.toLowerCase().trim(), username: username.trim() };
+    await pool.query(
+      'INSERT INTO users (id, email, username, password_hash) VALUES ($1,$2,$3,$4)',
+      [user.id, user.email, user.username, hash]
     );
-    const user = ur.rows[0];
 
     await pool.query(
-      `INSERT INTO profiles (user_id, email, username, first_name, last_name, gender, birth_date, location, relationship_status, occupation, profile_picture)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [user.id, email.toLowerCase().trim(), username.trim(),
+      `INSERT INTO profiles (id, user_id, email, username, first_name, last_name, gender, birth_date, location, relationship_status, occupation, profile_picture)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [uuidv4(), user.id, user.email, user.username,
        firstName || null, lastName || null, gender || null,
        birthDate || null, location || null, relationshipStatus || null, occupation || null,
        profilePictureUrl || null]
@@ -55,7 +57,7 @@ router.post('/register', async (req, res) => {
       },
     });
   } catch (e) {
-    if (e.code === '23505')
+    if (e.code === 'ER_DUP_ENTRY')
       return res.status(400).json({ errors: { detail: 'Email or username already taken' } });
     console.error('register:', e);
     return res.status(500).json({ errors: { detail: e.message } });

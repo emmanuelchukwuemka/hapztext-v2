@@ -4,6 +4,7 @@
 // passes SDP/ICE messages through, so no Agora/TURN credentials are needed
 // (STUN, configured client-side, is enough to traverse most NATs).
 const jwt = require('jsonwebtoken');
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 
 const userSockets = new Map(); // userId -> Set<socket.id>
@@ -15,8 +16,8 @@ let ioRef = null;
 async function getAge(userId) {
   try {
     const r = await pool.query(
-      `SELECT DATE_PART('year', AGE(birth_date::date))::int AS age
-       FROM profiles WHERE user_id = $1 AND birth_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`,
+      `SELECT TIMESTAMPDIFF(YEAR, birth_date, CURDATE()) AS age
+       FROM profiles WHERE user_id = $1 AND birth_date REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`,
       [userId]
     );
     return r.rows[0]?.age ?? null;
@@ -78,14 +79,15 @@ async function logCallStart({ callId, callerId, calleeId, isVideo, isDiscover })
           } (${Math.max(callerAge, calleeAge)})`
         : 'Age could not be verified for one or both participants';
 
-    const r = await pool.query(
+    const dbId = uuidv4();
+    await pool.query(
       `INSERT INTO calls
-         (caller_id, callee_id, call_type, is_discover, status, caller_age, callee_age, age_alert, age_alert_reason)
-       VALUES ($1,$2,$3,$4,'ringing',$5,$6,$7,$8) RETURNING id`,
-      [callerId, calleeId, isVideo ? 'video' : 'voice', !!isDiscover, callerAge, calleeAge, ageAlert, ageAlertReason]
+         (id, caller_id, callee_id, call_type, is_discover, status, caller_age, callee_age, age_alert, age_alert_reason)
+       VALUES ($1,$2,$3,$4,$5,'ringing',$6,$7,$8,$9)`,
+      [dbId, callerId, calleeId, isVideo ? 'video' : 'voice', !!isDiscover, callerAge, calleeAge, ageAlert, ageAlertReason]
     );
     callRecords.set(callId, {
-      dbId: r.rows[0].id,
+      dbId,
       callerId,
       calleeId,
       callType: isVideo ? 'video' : 'voice',
@@ -101,7 +103,7 @@ async function logCallStart({ callId, callerId, calleeId, isVideo, isDiscover })
     if (ageAlert) {
       emitToAdmins('call:age_alert', {
         callId,
-        dbId: r.rows[0].id,
+        dbId,
         callerId,
         calleeId,
         callerAge,
@@ -112,7 +114,7 @@ async function logCallStart({ callId, callerId, calleeId, isVideo, isDiscover })
         .query(
           `INSERT INTO admin_audit_logs (action, target_type, target_id, meta)
            VALUES ('AGE_ALERT', 'call', $1, $2)`,
-          [r.rows[0].id, JSON.stringify({ callerId, calleeId, callerAge, calleeAge, reason: ageAlertReason })]
+          [dbId, JSON.stringify({ callerId, calleeId, callerAge, calleeAge, reason: ageAlertReason })]
         )
         .catch(() => {});
     }

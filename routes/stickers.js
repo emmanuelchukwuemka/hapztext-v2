@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 
@@ -21,11 +22,13 @@ router.post('/', authMw, async (req, res) => {
   const { imageUrl } = req.body || {};
   if (!imageUrl) return res.status(400).json({ errors: { detail: 'imageUrl is required' } });
   try {
-    const r = await pool.query(
-      'INSERT INTO stickers (user_id, image_url) VALUES ($1,$2) RETURNING *',
-      [req.user.id, imageUrl]
+    const id = uuidv4();
+    await pool.query(
+      'INSERT INTO stickers (id, user_id, image_url) VALUES ($1,$2,$3)',
+      [id, req.user.id, imageUrl]
     );
-    return res.status(201).json({ data: r.rows[0] });
+    const sticker = (await pool.query('SELECT * FROM stickers WHERE id = $1', [id])).rows[0];
+    return res.status(201).json({ data: sticker });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -35,10 +38,10 @@ router.post('/', authMw, async (req, res) => {
 router.delete('/:id', authMw, async (req, res) => {
   try {
     const r = await pool.query(
-      'DELETE FROM stickers WHERE id = $1 AND user_id = $2 RETURNING id',
+      'DELETE FROM stickers WHERE id = $1 AND user_id = $2',
       [req.params.id, req.user.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
     return res.json({ success: true });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
@@ -51,11 +54,12 @@ router.delete('/:id', authMw, async (req, res) => {
 router.put('/:id/share', authMw, async (req, res) => {
   try {
     const r = await pool.query(
-      'UPDATE stickers SET is_shared = TRUE, approved = FALSE WHERE id = $1 AND user_id = $2 RETURNING *',
+      'UPDATE stickers SET is_shared = TRUE, approved = FALSE WHERE id = $1 AND user_id = $2',
       [req.params.id, req.user.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
-    return res.json({ data: r.rows[0] });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
+    const sticker = (await pool.query('SELECT * FROM stickers WHERE id = $1', [req.params.id])).rows[0];
+    return res.json({ data: sticker });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -83,7 +87,7 @@ router.get('/feed', authMw, async (req, res) => {
 router.post('/:id/hide', authMw, async (req, res) => {
   try {
     await pool.query(
-      'INSERT INTO sticker_hides (sticker_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      'INSERT IGNORE INTO sticker_hides (sticker_id, user_id) VALUES ($1,$2)',
       [req.params.id, req.user.id]
     );
     return res.json({ success: true });

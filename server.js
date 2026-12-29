@@ -48,7 +48,7 @@ const pool = require('./db');
 async function initializeDatabase() {
   try {
     const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf-8');
-    await pool.query(schemaSql);
+    await pool.runSchema(schemaSql);
     console.log('Successfully verified database schema from schema.sql');
   } catch (err) {
     console.error('Error initializing database schema:', err);

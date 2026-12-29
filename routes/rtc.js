@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 const { RtcTokenBuilder, RtcRole } = require('agora-access-token');
@@ -71,15 +72,17 @@ router.post('/invite', authMw, async (req, res) => {
       call_type: type,
       message: `${callerUsername} is calling you`,
     };
-    const r = await pool.query(
-      `INSERT INTO notifications (user_id, type, payload) VALUES ($1,'call_invite',$2) RETURNING *`,
-      [targetUserId, JSON.stringify(payload)]
+    const id = uuidv4();
+    await pool.query(
+      `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'call_invite',$3)`,
+      [id, targetUserId, JSON.stringify(payload)]
     );
+    const created = (await pool.query('SELECT * FROM notifications WHERE id = $1', [id])).rows[0];
     // Deliver in real time if the callee's app is open right now — this is
     // what actually rings them, instead of relying on them noticing the
     // notification and tapping it manually.
     presence.sendToUser(targetUserId, 'incoming_call', payload);
-    return res.status(201).json({ data: r.rows[0] });
+    return res.status(201).json({ data: created });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -116,11 +119,13 @@ router.post('/log-call', authMw, async (req, res) => {
       duration_seconds: Math.max(0, Math.round(durationSeconds || 0)),
       message,
     };
-    const r = await pool.query(
-      `INSERT INTO notifications (user_id, type, payload) VALUES ($1,$2,$3) RETURNING *`,
-      [req.user.id, missed ? 'call_missed' : 'call_received', JSON.stringify(payload)]
+    const id = uuidv4();
+    await pool.query(
+      `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,$3,$4)`,
+      [id, req.user.id, missed ? 'call_missed' : 'call_received', JSON.stringify(payload)]
     );
-    return res.status(201).json({ data: r.rows[0] });
+    const created = (await pool.query('SELECT * FROM notifications WHERE id = $1', [id])).rows[0];
+    return res.status(201).json({ data: created });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }

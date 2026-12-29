@@ -3,7 +3,7 @@ const pool = require('../db');
 const authMw = require('../middleware/auth');
 const { v4: uuidv4 } = require('uuid');
 
-const EDIT_WINDOW_SQL = "INTERVAL '20 minutes'";
+const EDIT_WINDOW_SQL = 'INTERVAL 20 MINUTE';
 const COMMENT_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 
 // GET /events?category=Sports — active (not cancelled/expired) events,
@@ -28,7 +28,7 @@ router.get('/', authMw, async (req, res) => {
               -- instead of counting itself as "1 hosted before".
               (SELECT COUNT(*) FROM events e2
                 WHERE e2.host_id = e.host_id AND e2.cancelled_at IS NULL AND e2.created_at < e.created_at) AS host_events_hosted,
-              (SELECT AVG(rating)::FLOAT FROM event_ratings er WHERE er.event_id = e.id) AS avg_rating,
+              (SELECT AVG(rating) FROM event_ratings er WHERE er.event_id = e.id) AS avg_rating,
               (SELECT rating FROM event_ratings er WHERE er.event_id = e.id AND er.user_id = $1) AS my_rating,
               (hu.banned_at IS NOT NULL) AS host_was_suspended,
               COALESCE(hu.warnings_count, 0) AS host_warnings_count
@@ -55,15 +55,16 @@ router.post('/', authMw, async (req, res) => {
   try {
     const closesAt = closesInMinutes ? new Date(Date.now() + closesInMinutes * 60 * 1000) : null;
     const expiresAt = expiresInHours ? new Date(Date.now() + expiresInHours * 60 * 60 * 1000) : null;
-    const r = await pool.query(
-      `INSERT INTO events (host_id, title, category, area_name, guests_limit, is_guest_list_public, closes_at, expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [req.user.id, title, category || 'Other', areaName, guestsLimit || null,
+    const eventId = uuidv4();
+    await pool.query(
+      `INSERT INTO events (id, host_id, title, category, area_name, guests_limit, is_guest_list_public, closes_at, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [eventId, req.user.id, title, category || 'Other', areaName, guestsLimit || null,
        isGuestListPublic !== false, closesAt, expiresAt]
     );
-    const event = r.rows[0];
+    const event = (await pool.query('SELECT * FROM events WHERE id = $1', [eventId])).rows[0];
     await pool.query(
-      `INSERT INTO event_attendees (event_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
+      `INSERT IGNORE INTO event_attendees (event_id, user_id) VALUES ($1,$2)`,
       [event.id, req.user.id]
     );
     return res.json({ success: true, data: event });
@@ -79,16 +80,16 @@ router.post('/:id/join', authMw, async (req, res) => {
     if (!evR.rows.length) return res.status(404).json({ errors: { detail: 'Event not found' } });
     const limit = evR.rows[0].guests_limit;
     if (limit) {
-      const countR = await pool.query('SELECT COUNT(*) FROM event_attendees WHERE event_id = $1', [req.params.id]);
+      const countR = await pool.query('SELECT COUNT(*) AS count FROM event_attendees WHERE event_id = $1', [req.params.id]);
       if (parseInt(countR.rows[0].count, 10) >= limit) {
         return res.status(409).json({ errors: { detail: 'This event is full' } });
       }
     }
     await pool.query(
-      'INSERT INTO event_attendees (event_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      'INSERT IGNORE INTO event_attendees (event_id, user_id) VALUES ($1,$2)',
       [req.params.id, req.user.id]
     );
-    const countR = await pool.query('SELECT COUNT(*) FROM event_attendees WHERE event_id = $1', [req.params.id]);
+    const countR = await pool.query('SELECT COUNT(*) AS count FROM event_attendees WHERE event_id = $1', [req.params.id]);
     return res.json({ success: true, data: { guestCount: parseInt(countR.rows[0].count, 10) } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
@@ -136,10 +137,10 @@ router.post('/:id/rate', authMw, async (req, res) => {
   try {
     await pool.query(
       `INSERT INTO event_ratings (event_id, user_id, rating) VALUES ($1,$2,$3)
-       ON CONFLICT (event_id, user_id) DO UPDATE SET rating = $3, created_at = NOW()`,
+       ON DUPLICATE KEY UPDATE rating = VALUES(rating), created_at = NOW()`,
       [req.params.id, req.user.id, rating]
     );
-    const avgR = await pool.query('SELECT AVG(rating)::FLOAT AS avg FROM event_ratings WHERE event_id = $1', [req.params.id]);
+    const avgR = await pool.query('SELECT AVG(rating) AS avg FROM event_ratings WHERE event_id = $1', [req.params.id]);
     return res.json({ success: true, data: { avgRating: avgR.rows[0].avg } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
@@ -151,17 +152,17 @@ router.post('/:id/report', authMw, async (req, res) => {
   const reason = (req.body.reason || 'Unspecified').toString();
   try {
     await pool.query(
-      'INSERT INTO event_reports (event_id, user_id, reason) VALUES ($1,$2,$3)',
-      [req.params.id, req.user.id, reason]
+      'INSERT INTO event_reports (id, event_id, user_id, reason) VALUES ($1,$2,$3,$4)',
+      [uuidv4(), req.params.id, req.user.id, reason]
     );
     // Also land this in the real moderation queue (content_reports) — before
     // this, event reports only ever reached event_reports, which the admin
     // dashboard never reads, so a reported event could never actually lead
     // to the host being suspended.
     await pool.query(
-      `INSERT INTO content_reports (reporter_id, target_type, target_id, content_type, reason, details)
-       VALUES ($1,'event',$2,'event','other',$3)`,
-      [req.user.id, req.params.id, reason]
+      `INSERT INTO content_reports (id, reporter_id, target_type, target_id, content_type, reason, details)
+       VALUES ($1,$2,'event',$3,'event','other',$4)`,
+      [uuidv4(), req.user.id, req.params.id, reason]
     );
     return res.json({ success: true });
   } catch (e) {
@@ -214,19 +215,20 @@ router.delete('/:id', authMw, async (req, res) => {
         convId = uuidv4();
         await pool.query('INSERT INTO conversations (id, created_by) VALUES ($1,$2)', [convId, req.user.id]);
         await pool.query(
-          `INSERT INTO conversation_participants (conversation_id, user_id)
-           VALUES ($1,$2), ($1,$3) ON CONFLICT DO NOTHING`,
+          `INSERT IGNORE INTO conversation_participants (conversation_id, user_id)
+           VALUES ($1,$2), ($1,$3)`,
           [convId, req.user.id, attendeeId]
         );
       }
       await pool.query(
-        `INSERT INTO messages (conversation_id, sender_id, message_type, text_content, disappear_at, status)
-         VALUES ($1,$2,'event_cancelled',$3,$4,'sent')`,
-        [convId, req.user.id, messageText, disappearAt]
+        `INSERT INTO messages (id, conversation_id, sender_id, message_type, text_content, disappear_at, status)
+         VALUES ($1,$2,$3,'event_cancelled',$4,$5,'sent')`,
+        [uuidv4(), convId, req.user.id, messageText, disappearAt]
       );
       await pool.query(
-        `INSERT INTO notifications (user_id, type, payload) VALUES ($1,'event_cancelled',$2)`,
+        `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'event_cancelled',$3)`,
         [
+          uuidv4(),
           attendeeId,
           JSON.stringify({
             actor_id: req.user.id,
@@ -252,10 +254,10 @@ router.put('/:id', authMw, async (req, res) => {
   try {
     const r = await pool.query(
       `UPDATE events SET title = COALESCE($1, title), area_name = COALESCE($2, area_name), updated_at = NOW()
-       WHERE id = $3 AND host_id = $4 AND created_at > NOW() - ${EDIT_WINDOW_SQL} RETURNING *`,
+       WHERE id = $3 AND host_id = $4 AND created_at > NOW() - ${EDIT_WINDOW_SQL}`,
       [title || null, areaName || null, req.params.id, req.user.id]
     );
-    if (!r.rows.length) {
+    if (!r.rowCount) {
       const existsR = await pool.query(
         'SELECT 1 FROM events WHERE id = $1 AND host_id = $2',
         [req.params.id, req.user.id]
@@ -265,7 +267,8 @@ router.put('/:id', authMw, async (req, res) => {
       }
       return res.status(404).json({ errors: { detail: 'Event not found' } });
     }
-    return res.json({ success: true, data: r.rows[0] });
+    const updated = (await pool.query('SELECT * FROM events WHERE id = $1', [req.params.id])).rows[0];
+    return res.json({ success: true, data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -318,12 +321,14 @@ router.post('/:id/comments', authMw, async (req, res) => {
         errors: { detail: window.neverOpens ? 'This event was cancelled' : window.closesAt ? 'Comments for this event have closed' : 'Comments open once the event has ended' },
       });
     }
-    const r = await pool.query(
-      `INSERT INTO event_comments (event_id, user_id, text_content, image_content, audio_content, video_content)
-       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [req.params.id, req.user.id, text || '', imageUrl || null, audioUrl || null, videoUrl || null]
+    const commentId = uuidv4();
+    await pool.query(
+      `INSERT INTO event_comments (id, event_id, user_id, text_content, image_content, audio_content, video_content)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [commentId, req.params.id, req.user.id, text || '', imageUrl || null, audioUrl || null, videoUrl || null]
     );
-    return res.status(201).json({ data: r.rows[0] });
+    const created = (await pool.query('SELECT * FROM event_comments WHERE id = $1', [commentId])).rows[0];
+    return res.status(201).json({ data: created });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }

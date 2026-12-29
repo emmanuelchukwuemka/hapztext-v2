@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const multer = require('multer');
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 
@@ -19,11 +20,11 @@ router.post('/upload', authMw, upload.single('file'), async (req, res) => {
   try {
     const buffer = req.file.buffer;
     const mimeType = req.file.mimetype || 'application/octet-stream';
-    const r = await pool.query(
-      `INSERT INTO media_blobs (mime_type, data, size_bytes) VALUES ($1,$2,$3) RETURNING id`,
-      [mimeType, buffer, buffer.length]
+    const id = uuidv4();
+    await pool.query(
+      `INSERT INTO media_blobs (id, mime_type, data, size_bytes) VALUES ($1,$2,$3,$4)`,
+      [id, mimeType, buffer, buffer.length]
     );
-    const id = r.rows[0].id;
     const url = `${req.protocol}://${req.get('host')}/media/${id}`;
     return res.status(201).json({ data: { url, id } });
   } catch (e) {

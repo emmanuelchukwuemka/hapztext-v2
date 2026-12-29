@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 
@@ -9,12 +10,12 @@ router.get('/search', authMw, async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT p.*,
-        (SELECT COUNT(*)::int FROM user_follows WHERE following_id = p.user_id) AS follower_count,
-        (SELECT COUNT(*)::int FROM user_follows WHERE follower_id = p.user_id) AS following_count,
-        (SELECT COUNT(*)::int FROM post_mentions WHERE mentioned_user_id = p.user_id) AS mention_count,
-        (SELECT COALESCE(SUM(like_count),0)::int FROM posts
+        (SELECT COUNT(*) FROM user_follows WHERE following_id = p.user_id) AS follower_count,
+        (SELECT COUNT(*) FROM user_follows WHERE follower_id = p.user_id) AS following_count,
+        (SELECT COUNT(*) FROM post_mentions WHERE mentioned_user_id = p.user_id) AS mention_count,
+        (SELECT COALESCE(SUM(like_count),0) FROM posts
           WHERE sender_id = p.user_id AND is_reply = FALSE AND is_published = TRUE) AS total_likes
-       FROM profiles p WHERE p.username ILIKE $1 OR p.phone_number = $2 LIMIT 20`,
+       FROM profiles p WHERE p.username LIKE $1 OR p.phone_number = $2 LIMIT 20`,
       [`%${q}%`, q]
     );
     const users = r.rows.map((p) => ({
@@ -44,11 +45,11 @@ router.get('/profiles', authMw, async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT p.*,
-        (SELECT COUNT(*)::int FROM user_follows WHERE following_id = p.user_id) AS follower_count,
-        (SELECT COUNT(*)::int FROM user_follows WHERE follower_id = p.user_id) AS following_count,
-        (SELECT COUNT(*)::int FROM posts WHERE sender_id = p.user_id AND is_reply = FALSE AND is_published = TRUE) AS post_count,
-        (SELECT COUNT(*)::int FROM post_mentions WHERE mentioned_user_id = p.user_id) AS mention_count,
-        (SELECT COALESCE(SUM(like_count),0)::int FROM posts
+        (SELECT COUNT(*) FROM user_follows WHERE following_id = p.user_id) AS follower_count,
+        (SELECT COUNT(*) FROM user_follows WHERE follower_id = p.user_id) AS following_count,
+        (SELECT COUNT(*) FROM posts WHERE sender_id = p.user_id AND is_reply = FALSE AND is_published = TRUE) AS post_count,
+        (SELECT COUNT(*) FROM post_mentions WHERE mentioned_user_id = p.user_id) AS mention_count,
+        (SELECT COALESCE(SUM(like_count),0) FROM posts
           WHERE sender_id = p.user_id AND is_reply = FALSE AND is_published = TRUE) AS total_likes
        FROM profiles p ORDER BY p.updated_at DESC LIMIT $1 OFFSET $2`,
       [size, offset]
@@ -127,19 +128,19 @@ router.get('/user/:userId', authMw, async (req, res) => {
     const uid = req.params.userId;
     const [profileR, followerR, followingR, postR, followingMeR, likesR, friendsR] = await Promise.all([
       pool.query('SELECT * FROM profiles WHERE user_id = $1', [uid]),
-      pool.query('SELECT COUNT(*)::int AS cnt FROM user_follows WHERE following_id = $1', [uid]),
-      pool.query('SELECT COUNT(*)::int AS cnt FROM user_follows WHERE follower_id = $1', [uid]),
-      pool.query("SELECT COUNT(*)::int AS cnt FROM posts WHERE sender_id = $1 AND is_reply = FALSE AND is_published = TRUE", [uid]),
+      pool.query('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = $1', [uid]),
+      pool.query('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = $1', [uid]),
+      pool.query("SELECT COUNT(*) AS cnt FROM posts WHERE sender_id = $1 AND is_reply = FALSE AND is_published = TRUE", [uid]),
       pool.query('SELECT 1 FROM user_follows WHERE follower_id = $1 AND following_id = $2', [req.user.id, uid]),
       // Total likes across every post this user has made — not a per-post
       // number, the summed total shown on the profile's "Likes" stat.
       pool.query(
-        "SELECT COALESCE(SUM(like_count),0)::int AS cnt FROM posts WHERE sender_id = $1 AND is_reply = FALSE AND is_published = TRUE",
+        "SELECT COALESCE(SUM(like_count),0) AS cnt FROM posts WHERE sender_id = $1 AND is_reply = FALSE AND is_published = TRUE",
         [uid]
       ),
       // Mutual follows (both follow each other) = "Friends".
       pool.query(
-        `SELECT COUNT(*)::int AS cnt FROM user_follows f1
+        `SELECT COUNT(*) AS cnt FROM user_follows f1
          JOIN user_follows f2 ON f1.following_id = f2.follower_id AND f2.following_id = f1.follower_id
          WHERE f1.follower_id = $1`,
         [uid]
@@ -167,15 +168,15 @@ router.post('/follow/:userId', authMw, async (req, res) => {
     return res.status(400).json({ errors: { detail: 'Cannot follow yourself' } });
   try {
     await pool.query(
-      'INSERT INTO user_follows (follower_id, following_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      'INSERT IGNORE INTO user_follows (follower_id, following_id) VALUES ($1,$2)',
       [req.user.id, targetId]
     );
     // Notify the followed user
     const followerP = await pool.query('SELECT username FROM profiles WHERE user_id=$1', [req.user.id]);
     const followerUsername = followerP.rows[0]?.username || 'Someone';
     await pool.query(
-      `INSERT INTO notifications (user_id, type, payload) VALUES ($1,'follow',$2)`,
-      [targetId, JSON.stringify({ actor_id: req.user.id, actor_username: followerUsername, message: `${followerUsername} followed you` })]
+      `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'follow',$3)`,
+      [uuidv4(), targetId, JSON.stringify({ actor_id: req.user.id, actor_username: followerUsername, message: `${followerUsername} followed you` })]
     );
     return res.status(201).json({ message: 'Now following', data: {} });
   } catch (e) {

@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 
@@ -16,15 +17,17 @@ router.post('/', authMw, async (req, res) => {
     });
   }
   try {
-    const r = await pool.query(
-      `INSERT INTO content_reports (reporter_id, target_type, target_id, content_type, reason, details)
-       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [req.user.id, targetType, targetId, contentType || null, reason, details || null]
+    const id = uuidv4();
+    await pool.query(
+      `INSERT INTO content_reports (id, reporter_id, target_type, target_id, content_type, reason, details)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [id, req.user.id, targetType, targetId, contentType || null, reason, details || null]
     );
+    const created = (await pool.query('SELECT * FROM content_reports WHERE id = $1', [id])).rows[0];
     if (targetType === 'call') {
       await pool.query('UPDATE calls SET reports_count = reports_count + 1 WHERE id = $1', [targetId]).catch(() => {});
     }
-    return res.status(200).json({ data: r.rows[0] });
+    return res.status(200).json({ data: created });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }

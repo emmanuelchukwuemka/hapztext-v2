@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const bcrypt = require('bcryptjs');
+const { v4: uuidv4 } = require('uuid');
 const pool = require('../db');
 const authMw = require('../middleware/auth');
 const adminMw = require('../middleware/adminAuth');
@@ -41,7 +42,7 @@ router.get('/audit-log', requirePermission('staffManage'), async (req, res) => {
       `SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
       [pageSize, (page - 1) * pageSize]
     );
-    const countR = await pool.query(`SELECT COUNT(*)::int AS c FROM admin_audit_logs`);
+    const countR = await pool.query(`SELECT COUNT(*) AS c FROM admin_audit_logs`);
     return res.json({ data: { result: r.rows, total: countR.rows[0].c, page, pageSize } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
@@ -108,17 +109,17 @@ router.post('/staff', requirePermission('staffManage'), async (req, res) => {
         return res.status(400).json({ errors: { detail: 'username and password are required to create a new staff account' } });
       }
       const hash = await bcrypt.hash(password, 12);
-      const r = await pool.query(
-        `INSERT INTO users (email, username, password_hash, is_admin, admin_role, admin_permissions)
-         VALUES ($1,$2,$3,TRUE,$4,$5) RETURNING id`,
-        [email.toLowerCase().trim(), username.trim(), hash, roleIn, JSON.stringify(permissions)]
+      userId = uuidv4();
+      await pool.query(
+        `INSERT INTO users (id, email, username, password_hash, is_admin, admin_role, admin_permissions)
+         VALUES ($1,$2,$3,$4,TRUE,$5,$6)`,
+        [userId, email.toLowerCase().trim(), username.trim(), hash, roleIn, JSON.stringify(permissions)]
       );
-      userId = r.rows[0].id;
     }
     logAudit(req, 'ADD_STAFF', 'user', userId, { email, role: roleIn });
     return res.json({ data: { id: userId } });
   } catch (e) {
-    if (e.code === '23505') return res.status(400).json({ errors: { detail: 'Email or username already taken' } });
+    if (e.code === 'ER_DUP_ENTRY') return res.status(400).json({ errors: { detail: 'Email or username already taken' } });
     return res.status(500).json({ errors: { detail: e.message } });
   }
 });
@@ -158,7 +159,7 @@ router.delete('/staff/:id', requirePermission('staffManage'), async (req, res) =
       return res.status(403).json({ errors: { detail: 'Only a Master Admin can remove another Master Admin' } });
     }
     await pool.query(
-      `UPDATE users SET is_admin = FALSE, admin_role = NULL, admin_permissions = '{}'::jsonb WHERE id = $1`,
+      `UPDATE users SET is_admin = FALSE, admin_role = NULL, admin_permissions = '{}' WHERE id = $1`,
       [req.params.id]
     );
     logAudit(req, 'REMOVE_STAFF', 'user', req.params.id);
@@ -185,29 +186,29 @@ router.get('/stats/overview', requirePermission('dashboardView'), async (req, re
       totalCalls, callsThis, callsPrev,
       pendingReports, bannedUsers, pendingAppeals,
     ] = await Promise.all([
-      q('SELECT COUNT(*)::int AS c FROM users'),
-      q(`SELECT COUNT(*)::int AS c FROM users WHERE created_at >= date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM users
-         WHERE created_at >= date_trunc('month', NOW() - INTERVAL '1 month')
-           AND created_at < date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM posts WHERE is_published = TRUE`),
-      q(`SELECT COUNT(*)::int AS c FROM posts WHERE is_published = TRUE AND created_at >= date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM posts WHERE is_published = TRUE
-           AND created_at >= date_trunc('month', NOW() - INTERVAL '1 month')
-           AND created_at < date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM content_reports`),
-      q(`SELECT COUNT(*)::int AS c FROM content_reports WHERE created_at >= date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM content_reports
-           WHERE created_at >= date_trunc('month', NOW() - INTERVAL '1 month')
-             AND created_at < date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM calls`),
-      q(`SELECT COUNT(*)::int AS c FROM calls WHERE started_at >= date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM calls
-           WHERE started_at >= date_trunc('month', NOW() - INTERVAL '1 month')
-             AND started_at < date_trunc('month', NOW())`),
-      q(`SELECT COUNT(*)::int AS c FROM content_reports WHERE status = 'pending'`),
-      q(`SELECT COUNT(*)::int AS c FROM users WHERE is_banned = TRUE`),
-      q(`SELECT COUNT(*)::int AS c FROM appeals WHERE status = 'pending'`),
+      q('SELECT COUNT(*) AS c FROM users'),
+      q(`SELECT COUNT(*) AS c FROM users WHERE created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM users
+         WHERE created_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01')
+           AND created_at < DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM posts WHERE is_published = TRUE`),
+      q(`SELECT COUNT(*) AS c FROM posts WHERE is_published = TRUE AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM posts WHERE is_published = TRUE
+           AND created_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01')
+           AND created_at < DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM content_reports`),
+      q(`SELECT COUNT(*) AS c FROM content_reports WHERE created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM content_reports
+           WHERE created_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01')
+             AND created_at < DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM calls`),
+      q(`SELECT COUNT(*) AS c FROM calls WHERE started_at >= DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM calls
+           WHERE started_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01')
+             AND started_at < DATE_FORMAT(NOW(), '%Y-%m-01')`),
+      q(`SELECT COUNT(*) AS c FROM content_reports WHERE status = 'pending'`),
+      q(`SELECT COUNT(*) AS c FROM users WHERE is_banned = TRUE`),
+      q(`SELECT COUNT(*) AS c FROM appeals WHERE status = 'pending'`),
     ]);
 
     const live = presence.getLiveCalls();
@@ -235,13 +236,13 @@ router.get('/stats/user-growth', requirePermission('dashboardView'), async (req,
   try {
     const [dailyR, baseR] = await Promise.all([
       pool.query(
-        `SELECT date_trunc('day', created_at)::date AS day, COUNT(*)::int AS count
-         FROM users WHERE created_at >= NOW() - ($1 || ' days')::interval
+        `SELECT DATE(created_at) AS day, COUNT(*) AS count
+         FROM users WHERE created_at >= NOW() - INTERVAL $1 DAY
          GROUP BY day`,
         [days]
       ),
       pool.query(
-        `SELECT COUNT(*)::int AS c FROM users WHERE created_at < NOW() - ($1 || ' days')::interval`,
+        `SELECT COUNT(*) AS c FROM users WHERE created_at < NOW() - INTERVAL $1 DAY`,
         [days]
       ),
     ]);
@@ -265,7 +266,7 @@ router.get('/stats/user-growth', requirePermission('dashboardView'), async (req,
 router.get('/stats/content-distribution', requirePermission('dashboardView'), async (req, res) => {
   try {
     const r = await pool.query(
-      `SELECT post_format, COUNT(*)::int AS c FROM posts WHERE is_published = TRUE GROUP BY post_format`
+      `SELECT post_format, COUNT(*) AS c FROM posts WHERE is_published = TRUE GROUP BY post_format`
     );
     return res.json({ data: r.rows.map((row) => ({ type: row.post_format, count: row.c })) });
   } catch (e) {
@@ -276,7 +277,7 @@ router.get('/stats/content-distribution', requirePermission('dashboardView'), as
 router.get('/stats/reports-by-type', requirePermission('dashboardView'), async (req, res) => {
   try {
     const r = await pool.query(
-      `SELECT reason, COUNT(*)::int AS c FROM content_reports GROUP BY reason ORDER BY c DESC`
+      `SELECT reason, COUNT(*) AS c FROM content_reports GROUP BY reason ORDER BY c DESC`
     );
     return res.json({ data: r.rows.map((row) => ({ reason: row.reason, count: row.c })) });
   } catch (e) {
@@ -288,7 +289,7 @@ router.get('/stats/reports-by-type', requirePermission('dashboardView'), async (
 // separate cron job — always fresh, no stale trending_score column to drift.
 const TRENDING_SCORE_SQL = `
   (p.like_count * 1 + COALESCE(pr.comment_count, 0) * 3 + p.share_count * 5 + p.trending_boost * 20)
-  / GREATEST(EXTRACT(EPOCH FROM (NOW() - p.created_at)) / 3600.0, 1)
+  / GREATEST(TIMESTAMPDIFF(SECOND, p.created_at, NOW()) / 3600.0, 1)
 `;
 
 router.get('/dashboard/trending-top', requirePermission('dashboardView'), async (req, res) => {
@@ -299,7 +300,7 @@ router.get('/dashboard/trending-top', requirePermission('dashboardView'), async 
               COALESCE(pr.comment_count, 0) AS comment_count,
               ${TRENDING_SCORE_SQL} AS score
        FROM posts p
-       LEFT JOIN (SELECT post_id, COUNT(*)::int AS comment_count FROM post_reactions GROUP BY post_id) pr
+       LEFT JOIN (SELECT post_id, COUNT(*) AS comment_count FROM post_reactions GROUP BY post_id) pr
               ON pr.post_id = p.id
        WHERE p.is_published = TRUE AND p.trending_excluded = FALSE
        ORDER BY score DESC LIMIT $1`,
@@ -390,17 +391,17 @@ router.get('/reports', requirePermission('reportsView'), async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT cr.*, u.username AS reporter_username,
-              (SELECT COUNT(*)::int FROM content_reports cr2
+              (SELECT COUNT(*) FROM content_reports cr2
                 WHERE cr2.target_type = cr.target_type AND cr2.target_id = cr.target_id) AS total_reporters
        FROM content_reports cr
        JOIN users u ON u.id = cr.reporter_id
-       WHERE ($1::text IS NULL OR cr.status = $1)
+       WHERE ($1 IS NULL OR cr.status = $1)
        ORDER BY cr.created_at DESC
        LIMIT $2 OFFSET $3`,
       [status, pageSize, (page - 1) * pageSize]
     );
     const countR = await pool.query(
-      `SELECT COUNT(*)::int AS c FROM content_reports WHERE ($1::text IS NULL OR status = $1)`,
+      `SELECT COUNT(*) AS c FROM content_reports WHERE ($1 IS NULL OR status = $1)`,
       [status]
     );
     const rows = await Promise.all(
@@ -455,12 +456,13 @@ router.get('/reports/:id/media', requirePermission('reportsView'), async (req, r
 router.post('/reports/:id/ignore', requirePermission('reportsIgnore'), async (req, res) => {
   try {
     const r = await pool.query(
-      `UPDATE content_reports SET status = 'dismissed', resolved_by = $1, resolved_at = NOW() WHERE id = $2 RETURNING *`,
+      `UPDATE content_reports SET status = 'dismissed', resolved_by = $1, resolved_at = NOW() WHERE id = $2`,
       [req.user.id, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Report not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Report not found' } });
+    const updated = (await pool.query('SELECT * FROM content_reports WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'IGNORE_REPORT', 'report', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -506,15 +508,15 @@ router.put('/reports/:id', requirePermission('reportsView'), async (req, res) =>
     const r = await pool.query(
       `UPDATE content_reports
        SET status = $1,
-           resolved_by = CASE WHEN $1 IN ('resolved','dismissed') THEN $2::uuid ELSE NULL END,
+           resolved_by = CASE WHEN $1 IN ('resolved','dismissed') THEN $2 ELSE NULL END,
            resolved_at = CASE WHEN $1 IN ('resolved','dismissed') THEN NOW() ELSE NULL END
-       WHERE id = $3
-       RETURNING *`,
+       WHERE id = $3`,
       [status, req.user.id, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Report not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Report not found' } });
+    const updated = (await pool.query('SELECT * FROM content_reports WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'UPDATE_REPORT_STATUS', 'report', req.params.id, { status });
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -524,8 +526,8 @@ router.put('/reports/:id', requirePermission('reportsView'), async (req, res) =>
 // report's "Delete Post" action or the Content page.
 router.delete('/posts/:id', requirePermission('reportsDelete'), async (req, res) => {
   try {
-    const r = await pool.query('DELETE FROM posts WHERE id = $1 RETURNING id', [req.params.id]);
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Post not found' } });
+    const r = await pool.query('DELETE FROM posts WHERE id = $1', [req.params.id]);
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Post not found' } });
     logAudit(req, 'DELETE_POST', 'post', req.params.id);
     return res.json({ data: { deleted: true } });
   } catch (e) {
@@ -536,12 +538,13 @@ router.delete('/posts/:id', requirePermission('reportsDelete'), async (req, res)
 router.post('/posts/:id/boost', requirePermission('trendingBoost'), async (req, res) => {
   try {
     const r = await pool.query(
-      'UPDATE posts SET trending_boost = trending_boost + 1 WHERE id = $1 RETURNING id, trending_boost',
+      'UPDATE posts SET trending_boost = trending_boost + 1 WHERE id = $1',
       [req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Post not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Post not found' } });
+    const updated = (await pool.query('SELECT id, trending_boost FROM posts WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'BOOST_POST', 'post', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -558,12 +561,12 @@ router.get('/content', requirePermission('contentView'), async (req, res) => {
       `SELECT id, sender_username, post_format, text_content, image_content, video_content, audio_content,
               like_count, share_count, created_at
        FROM posts
-       WHERE is_published = TRUE AND ($1::text IS NULL OR post_format = $1)
+       WHERE is_published = TRUE AND ($1 IS NULL OR post_format = $1)
        ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
       [type, pageSize, (page - 1) * pageSize]
     );
     const countR = await pool.query(
-      `SELECT COUNT(*)::int AS c FROM posts WHERE is_published = TRUE AND ($1::text IS NULL OR post_format = $1)`,
+      `SELECT COUNT(*) AS c FROM posts WHERE is_published = TRUE AND ($1 IS NULL OR post_format = $1)`,
       [type]
     );
     // Image posts (unlike video/audio) never write posts.image_content — the
@@ -575,7 +578,7 @@ router.get('/content', requirePermission('contentView'), async (req, res) => {
     if (ids.length) {
       const mediaR = await pool.query(
         `SELECT post_id, image_file FROM media_files
-         WHERE post_id = ANY($1) AND image_file IS NOT NULL ORDER BY created_at`,
+         WHERE post_id IN ($1) AND image_file IS NOT NULL ORDER BY created_at`,
         [ids]
       );
       for (const { post_id, image_file } of mediaR.rows) {
@@ -605,10 +608,10 @@ router.get('/trending', requirePermission('trendingView'), async (req, res) => {
               COALESCE(pr.comment_count, 0) AS comment_count,
               ${TRENDING_SCORE_SQL} AS score, p.created_at
        FROM posts p
-       LEFT JOIN (SELECT post_id, COUNT(*)::int AS comment_count FROM post_reactions GROUP BY post_id) pr
+       LEFT JOIN (SELECT post_id, COUNT(*) AS comment_count FROM post_reactions GROUP BY post_id) pr
               ON pr.post_id = p.id
        WHERE p.is_published = TRUE AND p.trending_excluded = FALSE
-         AND p.created_at >= NOW() - ($1 || ' hours')::interval
+         AND p.created_at >= NOW() - INTERVAL $1 HOUR
        ORDER BY score DESC LIMIT $2`,
       [hours, limit]
     );
@@ -621,10 +624,10 @@ router.get('/trending', requirePermission('trendingView'), async (req, res) => {
 router.post('/trending/:postId/remove', requirePermission('trendingRemove'), async (req, res) => {
   try {
     const r = await pool.query(
-      'UPDATE posts SET trending_excluded = TRUE WHERE id = $1 RETURNING id',
+      'UPDATE posts SET trending_excluded = TRUE WHERE id = $1',
       [req.params.postId]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Post not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Post not found' } });
     logAudit(req, 'REMOVE_FROM_TRENDING', 'post', req.params.postId);
     return res.json({ data: { removed: true } });
   } catch (e) {
@@ -645,14 +648,14 @@ router.get('/users', requirePermission('usersView'), async (req, res) => {
               p.location, p.profile_picture
        FROM users u
        LEFT JOIN profiles p ON p.user_id = u.id
-       WHERE ($1 = '' OR u.username ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%')
+       WHERE ($1 = '' OR u.username LIKE CONCAT('%', $1, '%') OR u.email LIKE CONCAT('%', $1, '%'))
        ORDER BY u.created_at DESC
        LIMIT $2 OFFSET $3`,
       [search, pageSize, (page - 1) * pageSize]
     );
     const countR = await pool.query(
-      `SELECT COUNT(*)::int AS c FROM users
-       WHERE ($1 = '' OR username ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%')`,
+      `SELECT COUNT(*) AS c FROM users
+       WHERE ($1 = '' OR username LIKE CONCAT('%', $1, '%') OR email LIKE CONCAT('%', $1, '%'))`,
       [search]
     );
     return res.json({ data: { result: r.rows, total: countR.rows[0].c, page, pageSize } });
@@ -665,14 +668,14 @@ router.get('/users/flagged', requirePermission('callsView'), async (req, res) =>
   try {
     const r = await pool.query(`
       WITH call_counts AS (
-        SELECT user_id, COUNT(*)::int AS total_calls FROM (
+        SELECT user_id, COUNT(*) AS total_calls FROM (
           SELECT caller_id AS user_id FROM calls
           UNION ALL
           SELECT callee_id AS user_id FROM calls WHERE callee_id IS NOT NULL
         ) x GROUP BY user_id
       ),
       report_counts AS (
-        SELECT target_id::uuid AS user_id, COUNT(*)::int AS reports_received
+        SELECT target_id AS user_id, COUNT(*) AS reports_received
         FROM content_reports WHERE target_type = 'user' GROUP BY target_id
       )
       SELECT u.id AS user_id, u.username, u.calls_watched,
@@ -713,9 +716,9 @@ router.get('/users/:id', requirePermission('usersView'), async (req, res) => {
          FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = $1`,
         [req.params.id]
       ),
-      pool.query(`SELECT COUNT(*)::int AS c FROM posts WHERE sender_id = $1`, [req.params.id]),
+      pool.query(`SELECT COUNT(*) AS c FROM posts WHERE sender_id = $1`, [req.params.id]),
       pool.query(
-        `SELECT COUNT(*)::int AS c FROM content_reports WHERE target_type = 'user' AND target_id = $1`,
+        `SELECT COUNT(*) AS c FROM content_reports WHERE target_type = 'user' AND target_id = $1`,
         [req.params.id]
       ),
       pool.query(
@@ -741,12 +744,13 @@ router.get('/users/:id', requirePermission('usersView'), async (req, res) => {
 router.post('/users/:id/warn', requirePermission('usersWarn'), async (req, res) => {
   try {
     const r = await pool.query(
-      'UPDATE users SET warnings_count = warnings_count + 1 WHERE id = $1 RETURNING id, warnings_count',
+      'UPDATE users SET warnings_count = warnings_count + 1 WHERE id = $1',
       [req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
+    const updated = (await pool.query('SELECT id, warnings_count FROM users WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'WARN_USER', 'user', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -759,13 +763,14 @@ router.post('/users/:id/suspend', requirePermission('usersSuspend'), async (req,
   try {
     const r = await pool.query(
       `UPDATE users
-       SET is_banned = TRUE, banned_at = NOW(), banned_reason = $1, ban_expires_at = NOW() + ($2 || ' days')::interval
-       WHERE id = $3 RETURNING id, is_banned, ban_expires_at`,
+       SET is_banned = TRUE, banned_at = NOW(), banned_reason = $1, ban_expires_at = NOW() + INTERVAL $2 DAY
+       WHERE id = $3`,
       [reason, days, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
+    const updated = (await pool.query('SELECT id, is_banned, ban_expires_at FROM users WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'SUSPEND_USER', 'user', req.params.id, { days, reason });
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -776,12 +781,12 @@ router.post('/users/:id/ban', requirePermission('usersBan'), async (req, res) =>
   try {
     const r = await pool.query(
       `UPDATE users SET is_banned = TRUE, banned_at = NOW(), banned_reason = $1, ban_expires_at = NULL
-       WHERE id = $2 RETURNING id, is_banned`,
+       WHERE id = $2`,
       [reason || null, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
     logAudit(req, 'BAN_USER', 'user', req.params.id, { reason });
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: { id: req.params.id, is_banned: true } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -791,12 +796,12 @@ router.post('/users/:id/lift-ban', requirePermission('usersLiftBan'), async (req
   try {
     const r = await pool.query(
       `UPDATE users SET is_banned = FALSE, banned_at = NULL, banned_reason = NULL, ban_expires_at = NULL
-       WHERE id = $1 RETURNING id, is_banned`,
+       WHERE id = $1`,
       [req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
     logAudit(req, 'LIFT_BAN', 'user', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: { id: req.params.id, is_banned: false } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -811,12 +816,12 @@ router.put('/users/:id/ban', requirePermission('usersBan'), async (req, res) => 
   try {
     const r = await pool.query(
       `UPDATE users SET is_banned = TRUE, banned_at = NOW(), banned_reason = $1, ban_expires_at = NULL
-       WHERE id = $2 RETURNING id, is_banned`,
+       WHERE id = $2`,
       [reason || null, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
     logAudit(req, 'BAN_USER', 'user', req.params.id, { reason });
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: { id: req.params.id, is_banned: true } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -825,12 +830,12 @@ router.put('/users/:id/unban', requirePermission('usersLiftBan'), async (req, re
   try {
     const r = await pool.query(
       `UPDATE users SET is_banned = FALSE, banned_at = NULL, banned_reason = NULL, ban_expires_at = NULL
-       WHERE id = $1 RETURNING id, is_banned`,
+       WHERE id = $1`,
       [req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
     logAudit(req, 'LIFT_BAN', 'user', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: { id: req.params.id, is_banned: false } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -839,12 +844,12 @@ router.put('/users/:id/unban', requirePermission('usersLiftBan'), async (req, re
 router.post('/users/:id/restrict-random-calls', requirePermission('callsRestrict'), async (req, res) => {
   try {
     const r = await pool.query(
-      'UPDATE users SET calls_restricted = TRUE WHERE id = $1 RETURNING id, calls_restricted',
+      'UPDATE users SET calls_restricted = TRUE WHERE id = $1',
       [req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
     logAudit(req, 'RESTRICT_RANDOM_CALLS', 'user', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: { id: req.params.id, calls_restricted: true } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -853,12 +858,12 @@ router.post('/users/:id/restrict-random-calls', requirePermission('callsRestrict
 router.post('/users/:id/watch-calls', requirePermission('callsRestrict'), async (req, res) => {
   try {
     const r = await pool.query(
-      'UPDATE users SET calls_watched = TRUE WHERE id = $1 RETURNING id, calls_watched',
+      'UPDATE users SET calls_watched = TRUE WHERE id = $1',
       [req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'User not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'User not found' } });
     logAudit(req, 'WATCH_USER_CALLS', 'user', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: { id: req.params.id, calls_watched: true } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -872,7 +877,7 @@ router.get('/calls/active', requirePermission('callsView'), async (req, res) => 
     const ids = [...new Set(live.flatMap((c) => [c.callerId, c.calleeId]).filter(Boolean))];
     let usernames = {};
     if (ids.length) {
-      const r = await pool.query(`SELECT id, username FROM users WHERE id = ANY($1::uuid[])`, [ids]);
+      const r = await pool.query(`SELECT id, username FROM users WHERE id IN ($1)`, [ids]);
       usernames = Object.fromEntries(r.rows.map((row) => [row.id, row.username]));
     }
     return res.json({
@@ -960,19 +965,20 @@ router.post('/appeals/:id/approve', requirePermission('appealsApprove'), async (
   try {
     const r = await pool.query(
       `UPDATE appeals SET status = 'approved', reviewed_by = $1, reviewed_at = NOW(), review_notes = $2
-       WHERE id = $3 RETURNING *`,
+       WHERE id = $3`,
       [req.user.id, req.body?.notes || null, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Appeal not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Appeal not found' } });
+    const updated = (await pool.query('SELECT * FROM appeals WHERE id = $1', [req.params.id])).rows[0];
     // Approving an appeal lifts whatever ban prompted it — an appeal that
     // doesn't actually restore access isn't really "approved".
     await pool.query(
       `UPDATE users SET is_banned = FALSE, banned_at = NULL, banned_reason = NULL, ban_expires_at = NULL
        WHERE id = $1`,
-      [r.rows[0].user_id]
+      [updated.user_id]
     );
     logAudit(req, 'APPROVE_APPEAL', 'appeal', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -982,12 +988,13 @@ router.post('/appeals/:id/deny', requirePermission('appealsDeny'), async (req, r
   try {
     const r = await pool.query(
       `UPDATE appeals SET status = 'denied', reviewed_by = $1, reviewed_at = NOW(), review_notes = $2
-       WHERE id = $3 RETURNING *`,
+       WHERE id = $3`,
       [req.user.id, req.body?.notes || null, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Appeal not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Appeal not found' } });
+    const updated = (await pool.query('SELECT * FROM appeals WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'DENY_APPEAL', 'appeal', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -997,7 +1004,7 @@ router.post('/appeals/:id/deny', requirePermission('appealsDeny'), async (req, r
 
 router.get('/settings', requirePermission('settingsView'), async (req, res) => {
   try {
-    const r = await pool.query('SELECT key, value FROM app_settings');
+    const r = await pool.query('SELECT `key`, value FROM app_settings');
     return res.json({ data: Object.fromEntries(r.rows.map((row) => [row.key, row.value])) });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
@@ -1010,8 +1017,8 @@ router.patch('/settings', requirePermission('settingsEdit'), async (req, res) =>
   try {
     for (const [key, value] of entries) {
       await pool.query(
-        `INSERT INTO app_settings (key, value, updated_by) VALUES ($1,$2,$3)
-         ON CONFLICT (key) DO UPDATE SET value = $2, updated_by = $3, updated_at = NOW()`,
+        `INSERT INTO app_settings (\`key\`, value, updated_by) VALUES ($1,$2,$3)
+         ON DUPLICATE KEY UPDATE value = VALUES(value), updated_by = VALUES(updated_by), updated_at = NOW()`,
         [key, JSON.stringify(value), req.user.id]
       );
     }
@@ -1036,8 +1043,8 @@ router.post('/banned-words', requirePermission('settingsEdit'), async (req, res)
   if (!word) return res.status(400).json({ errors: { detail: 'word is required' } });
   try {
     await pool.query(
-      'INSERT INTO banned_words (word, created_by) VALUES ($1,$2) ON CONFLICT (word) DO NOTHING',
-      [word, req.user.id]
+      'INSERT IGNORE INTO banned_words (id, word, created_by) VALUES ($1,$2,$3)',
+      [uuidv4(), word, req.user.id]
     );
     logAudit(req, 'ADD_BANNED_WORD', 'banned_word', word);
     return res.json({ data: { word } });
@@ -1069,13 +1076,15 @@ router.post('/rules', requirePermission('settingsEdit'), async (req, res) => {
   const { name, pattern, action, strikes } = req.body || {};
   if (!name || !pattern) return res.status(400).json({ errors: { detail: 'name and pattern are required' } });
   try {
-    const r = await pool.query(
-      `INSERT INTO violation_rules (name, pattern, action, strikes, created_by)
-       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-      [name, pattern, action || 'Auto-flag', strikes || 1, req.user.id]
+    const id = uuidv4();
+    await pool.query(
+      `INSERT INTO violation_rules (id, name, pattern, action, strikes, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [id, name, pattern, action || 'Auto-flag', strikes || 1, req.user.id]
     );
-    logAudit(req, 'ADD_VIOLATION_RULE', 'violation_rule', r.rows[0].id, { name, pattern });
-    return res.json({ data: r.rows[0] });
+    const created = (await pool.query('SELECT * FROM violation_rules WHERE id = $1', [id])).rows[0];
+    logAudit(req, 'ADD_VIOLATION_RULE', 'violation_rule', created.id, { name, pattern });
+    return res.json({ data: created });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -1111,14 +1120,16 @@ router.post('/emojis', requirePermission('contentView'), async (req, res) => {
   const { name, imageUrl } = req.body || {};
   if (!name || !imageUrl) return res.status(400).json({ errors: { detail: 'name and imageUrl are required' } });
   try {
-    const r = await pool.query(
-      'INSERT INTO emojis (name, image_url, created_by) VALUES ($1,$2,$3) RETURNING *',
-      [name, imageUrl, req.user.id]
+    const id = uuidv4();
+    await pool.query(
+      'INSERT INTO emojis (id, name, image_url, created_by) VALUES ($1,$2,$3,$4)',
+      [id, name, imageUrl, req.user.id]
     );
-    logAudit(req, 'ADD_EMOJI', 'emoji', r.rows[0].id, { name });
-    return res.status(201).json({ data: r.rows[0] });
+    const created = (await pool.query('SELECT * FROM emojis WHERE id = $1', [id])).rows[0];
+    logAudit(req, 'ADD_EMOJI', 'emoji', created.id, { name });
+    return res.status(201).json({ data: created });
   } catch (e) {
-    if (e.code === '23505') return res.status(409).json({ errors: { detail: 'An emoji with that name already exists' } });
+    if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ errors: { detail: 'An emoji with that name already exists' } });
     return res.status(500).json({ errors: { detail: e.message } });
   }
 });
@@ -1127,12 +1138,13 @@ router.patch('/emojis/:id', requirePermission('contentView'), async (req, res) =
   const { name } = req.body || {};
   if (!name) return res.status(400).json({ errors: { detail: 'name is required' } });
   try {
-    const r = await pool.query('UPDATE emojis SET name = $1 WHERE id = $2 RETURNING *', [name, req.params.id]);
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
+    const r = await pool.query('UPDATE emojis SET name = $1 WHERE id = $2', [name, req.params.id]);
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
+    const updated = (await pool.query('SELECT * FROM emojis WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'RENAME_EMOJI', 'emoji', req.params.id, { name });
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
-    if (e.code === '23505') return res.status(409).json({ errors: { detail: 'An emoji with that name already exists' } });
+    if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ errors: { detail: 'An emoji with that name already exists' } });
     return res.status(500).json({ errors: { detail: e.message } });
   }
 });
@@ -1141,12 +1153,13 @@ router.put('/emojis/:id/blur', requirePermission('contentDelete'), async (req, r
   const { isBlurred } = req.body || {};
   try {
     const r = await pool.query(
-      'UPDATE emojis SET is_blurred = $1 WHERE id = $2 RETURNING *',
+      'UPDATE emojis SET is_blurred = $1 WHERE id = $2',
       [isBlurred !== false, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
-    logAudit(req, 'BLUR_EMOJI', 'emoji', req.params.id, { isBlurred: r.rows[0].is_blurred });
-    return res.json({ data: r.rows[0] });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
+    const updated = (await pool.query('SELECT * FROM emojis WHERE id = $1', [req.params.id])).rows[0];
+    logAudit(req, 'BLUR_EMOJI', 'emoji', req.params.id, { isBlurred: updated.is_blurred });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -1154,8 +1167,8 @@ router.put('/emojis/:id/blur', requirePermission('contentDelete'), async (req, r
 
 router.delete('/emojis/:id', requirePermission('contentDelete'), async (req, res) => {
   try {
-    const r = await pool.query('DELETE FROM emojis WHERE id = $1 RETURNING id', [req.params.id]);
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
+    const r = await pool.query('DELETE FROM emojis WHERE id = $1', [req.params.id]);
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
     logAudit(req, 'DELETE_EMOJI', 'emoji', req.params.id);
     return res.json({ data: { deleted: true } });
   } catch (e) {
@@ -1176,7 +1189,7 @@ router.put('/emojis/:id/category', requirePermission('contentView'), async (req,
   try {
     if (category === 'reaction') {
       const countR = await pool.query(
-        `SELECT COUNT(*)::int AS c FROM emojis WHERE category = 'reaction' AND id <> $1`,
+        `SELECT COUNT(*) AS c FROM emojis WHERE category = 'reaction' AND id <> $1`,
         [req.params.id]
       );
       if (countR.rows[0].c >= 6) {
@@ -1185,13 +1198,14 @@ router.put('/emojis/:id/category', requirePermission('contentView'), async (req,
         });
       }
     }
-    const r = await pool.query('UPDATE emojis SET category = $1 WHERE id = $2 RETURNING *', [
+    const r = await pool.query('UPDATE emojis SET category = $1 WHERE id = $2', [
       category,
       req.params.id,
     ]);
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Emoji not found' } });
+    const updated = (await pool.query('SELECT * FROM emojis WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'SET_EMOJI_CATEGORY', 'emoji', req.params.id, { category });
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -1207,12 +1221,12 @@ router.get('/stickers', requirePermission('contentView'), async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT s.*, u.username AS owner_username,
-              COUNT(cr.id)::int AS report_count
+              COUNT(cr.id) AS report_count
        FROM stickers s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN content_reports cr ON cr.target_type = 'sticker' AND cr.target_id = s.id AND cr.status = 'pending'
        WHERE s.is_shared = TRUE
-         AND ($1::text IS NULL
+         AND ($1 IS NULL
               OR ($1 = 'pending' AND s.approved = FALSE)
               OR ($1 = 'approved' AND s.approved = TRUE))
        GROUP BY s.id, u.username
@@ -1228,12 +1242,13 @@ router.get('/stickers', requirePermission('contentView'), async (req, res) => {
 router.put('/stickers/:id/approve', requirePermission('contentView'), async (req, res) => {
   try {
     const r = await pool.query(
-      'UPDATE stickers SET approved = TRUE WHERE id = $1 AND is_shared = TRUE RETURNING *',
+      'UPDATE stickers SET approved = TRUE WHERE id = $1 AND is_shared = TRUE',
       [req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Shared sticker not found' } });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Shared sticker not found' } });
+    const updated = (await pool.query('SELECT * FROM stickers WHERE id = $1', [req.params.id])).rows[0];
     logAudit(req, 'APPROVE_STICKER', 'sticker', req.params.id);
-    return res.json({ data: r.rows[0] });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -1243,12 +1258,13 @@ router.put('/stickers/:id/blur', requirePermission('contentDelete'), async (req,
   const { isBlurred } = req.body || {};
   try {
     const r = await pool.query(
-      'UPDATE stickers SET is_blurred = $1 WHERE id = $2 RETURNING *',
+      'UPDATE stickers SET is_blurred = $1 WHERE id = $2',
       [isBlurred !== false, req.params.id]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
-    logAudit(req, 'BLUR_STICKER', 'sticker', req.params.id, { isBlurred: r.rows[0].is_blurred });
-    return res.json({ data: r.rows[0] });
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
+    const updated = (await pool.query('SELECT * FROM stickers WHERE id = $1', [req.params.id])).rows[0];
+    logAudit(req, 'BLUR_STICKER', 'sticker', req.params.id, { isBlurred: updated.is_blurred });
+    return res.json({ data: updated });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -1256,8 +1272,8 @@ router.put('/stickers/:id/blur', requirePermission('contentDelete'), async (req,
 
 router.delete('/stickers/:id', requirePermission('contentDelete'), async (req, res) => {
   try {
-    const r = await pool.query('DELETE FROM stickers WHERE id = $1 RETURNING id', [req.params.id]);
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
+    const r = await pool.query('DELETE FROM stickers WHERE id = $1', [req.params.id]);
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Sticker not found' } });
     logAudit(req, 'DELETE_STICKER', 'sticker', req.params.id);
     return res.json({ data: { deleted: true } });
   } catch (e) {

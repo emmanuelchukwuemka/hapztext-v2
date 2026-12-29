@@ -11,7 +11,7 @@ router.get('/', authMw, async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT id, name, image_url, category FROM emojis
-       WHERE is_blurred = FALSE AND ($1::text IS NULL OR category = $1)
+       WHERE is_blurred = FALSE AND ($1 IS NULL OR category = $1)
        ORDER BY name ASC`,
       [category || null]
     );

@@ -41,8 +41,8 @@ async function syncHashtags(postId, tags) {
   await pool.query('DELETE FROM post_hashtags WHERE post_id = $1', [postId]);
 
   for (const tag of newTags) {
-    await pool.query('INSERT INTO hashtags (tag) VALUES ($1) ON CONFLICT DO NOTHING', [tag]);
-    await pool.query('INSERT INTO post_hashtags (post_id, tag) VALUES ($1,$2) ON CONFLICT DO NOTHING', [
+    await pool.query('INSERT IGNORE INTO hashtags (tag) VALUES ($1)', [tag]);
+    await pool.query('INSERT IGNORE INTO post_hashtags (post_id, tag) VALUES ($1,$2)', [
       postId,
       tag,
     ]);
@@ -51,9 +51,8 @@ async function syncHashtags(postId, tags) {
   const affected = Array.from(new Set([...oldTags, ...newTags]));
   for (const tag of affected) {
     await pool.query(
-      `UPDATE hashtags h SET usage_count = c.cnt, updated_at = NOW()
-       FROM (SELECT COUNT(*)::int AS cnt FROM post_hashtags WHERE tag = $1) c
-       WHERE h.tag = $1`,
+      `UPDATE hashtags SET usage_count = (SELECT COUNT(*) FROM post_hashtags WHERE tag = $1), updated_at = NOW()
+       WHERE tag = $1`,
       [tag]
     );
   }
@@ -89,7 +88,7 @@ async function resolveMentionUsernames(candidates) {
   }
   if (!toLookUp.size) return [];
 
-  const usersR = await pool.query('SELECT id, username FROM users WHERE LOWER(username) = ANY($1)', [
+  const usersR = await pool.query('SELECT id, username FROM users WHERE LOWER(username) IN ($1)', [
     Array.from(toLookUp),
   ]);
   return usersR.rows;
@@ -102,14 +101,15 @@ async function syncMentionsAndNotify(postId, mentionCandidates, actorId, actorUs
   const matchedUsers = await resolveMentionUsernames(mentionCandidates);
   for (const u of matchedUsers) {
     await pool.query(
-      `INSERT INTO post_mentions (post_id, mentioned_user_id, mentioned_username)
-       VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+      `INSERT IGNORE INTO post_mentions (post_id, mentioned_user_id, mentioned_username)
+       VALUES ($1,$2,$3)`,
       [postId, u.id, u.username]
     );
     if (u.id !== actorId) {
       await pool.query(
-        `INSERT INTO notifications (user_id, type, payload) VALUES ($1,'mention',$2)`,
+        `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'mention',$3)`,
         [
+          uuidv4(),
           u.id,
           JSON.stringify({
             actor_id: actorId,
@@ -126,8 +126,9 @@ async function syncMentionsAndNotify(postId, mentionCandidates, actorId, actorUs
 async function notifyTaggedUser(postId, taggedUserId, actorId, actorUsername) {
   if (!taggedUserId || taggedUserId === actorId) return;
   await pool.query(
-    `INSERT INTO notifications (user_id, type, payload) VALUES ($1,'tag',$2)`,
+    `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'tag',$3)`,
     [
+      uuidv4(),
       taggedUserId,
       JSON.stringify({
         actor_id: actorId,
@@ -182,16 +183,16 @@ async function notifyFollowersOfNewPost(postId, posterId, posterUsername, postFo
           posterId,
         ]);
         await pool.query(
-          `INSERT INTO conversation_participants (conversation_id, user_id)
-           VALUES ($1,$2), ($1,$3) ON CONFLICT DO NOTHING`,
+          `INSERT IGNORE INTO conversation_participants (conversation_id, user_id)
+           VALUES ($1,$2), ($1,$3)`,
           [convId, posterId, followerId]
         );
       }
 
       await pool.query(
-        `INSERT INTO messages (conversation_id, sender_id, message_type, text_content, related_post_id, status)
-         VALUES ($1,$2,'post_share',$3,$4,'sent')`,
-        [convId, posterId, messageText, postId]
+        `INSERT INTO messages (id, conversation_id, sender_id, message_type, text_content, related_post_id, status)
+         VALUES ($1,$2,$3,'post_share',$4,$5,'sent')`,
+        [uuidv4(), convId, posterId, messageText, postId]
       );
     }
   } catch (e) {
@@ -204,24 +205,24 @@ async function enrichPostsBase(posts, userId) {
   const ids = posts.map((p) => p.id);
 
   const [mediaR, reactR, replyR, hashR, mentionR, repostR, bookmarkR] = await Promise.all([
-    pool.query('SELECT * FROM media_files WHERE post_id = ANY($1)', [ids]),
+    pool.query('SELECT * FROM media_files WHERE post_id IN ($1)', [ids]),
     pool.query(
-      'SELECT post_id, reaction FROM post_reactions WHERE user_id = $1 AND post_id = ANY($2)',
+      'SELECT post_id, reaction FROM post_reactions WHERE user_id = $1 AND post_id IN ($2)',
       [userId, ids]
     ),
     pool.query(
-      `SELECT previous_post_id, COUNT(*)::int AS cnt FROM posts
-       WHERE previous_post_id = ANY($1) AND is_reply = TRUE GROUP BY previous_post_id`,
+      `SELECT previous_post_id, COUNT(*) AS cnt FROM posts
+       WHERE previous_post_id IN ($1) AND is_reply = TRUE GROUP BY previous_post_id`,
       [ids]
     ),
-    pool.query('SELECT post_id, tag FROM post_hashtags WHERE post_id = ANY($1)', [ids]),
-    pool.query('SELECT post_id, mentioned_username FROM post_mentions WHERE post_id = ANY($1)', [ids]),
+    pool.query('SELECT post_id, tag FROM post_hashtags WHERE post_id IN ($1)', [ids]),
+    pool.query('SELECT post_id, mentioned_username FROM post_mentions WHERE post_id IN ($1)', [ids]),
     pool.query(
-      `SELECT repost_of, COUNT(*)::int AS cnt FROM posts
-       WHERE repost_of = ANY($1) GROUP BY repost_of`,
+      `SELECT repost_of, COUNT(*) AS cnt FROM posts
+       WHERE repost_of IN ($1) GROUP BY repost_of`,
       [ids]
     ),
-    pool.query('SELECT post_id FROM post_bookmarks WHERE user_id = $1 AND post_id = ANY($2)', [userId, ids]),
+    pool.query('SELECT post_id FROM post_bookmarks WHERE user_id = $1 AND post_id IN ($2)', [userId, ids]),
   ]);
 
   const mediaMap = {},
@@ -266,7 +267,7 @@ async function enrichPosts(posts, userId) {
   );
   if (!repostIds.length) return base;
 
-  const origR = await pool.query('SELECT * FROM posts WHERE id = ANY($1)', [repostIds]);
+  const origR = await pool.query('SELECT * FROM posts WHERE id IN ($1)', [repostIds]);
   const enrichedOrig = await enrichPostsBase(origR.rows, userId);
   const origMap = {};
   for (const p of enrichedOrig) origMap[p.id] = p;
@@ -344,14 +345,14 @@ router.get('/', authMw, async (req, res) => {
     extra = ` AND ph.tag = $${params.length}`;
   } else if (q) {
     params.push(`%${q}%`);
-    extra = ` AND text_content ILIKE $${params.length}`;
+    extra = ` AND text_content LIKE $${params.length}`;
   }
 
   try {
     if (feedType === 'most_commented') {
       selectCols = 'posts.*, COALESCE(rc.cnt,0) AS reply_count_calc';
       replyJoin = ` LEFT JOIN (
-          SELECT previous_post_id, COUNT(*)::int AS cnt
+          SELECT previous_post_id, COUNT(*) AS cnt
           FROM posts
           WHERE is_reply = TRUE AND is_published = TRUE
           GROUP BY previous_post_id
@@ -408,7 +409,7 @@ router.get('/notifications', authMw, async (req, res) => {
 router.get('/notifications/unread-count', authMw, async (req, res) => {
   try {
     const r = await pool.query(
-      'SELECT COUNT(*)::int AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL',
+      'SELECT COUNT(*) AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL',
       [req.user.id]
     );
     return res.json({ data: { count: r.rows[0].count } });
@@ -495,17 +496,18 @@ router.post('/text', authMw, async (req, res) => {
   const { textContent, backgroundColor, scheduledAt, taggedUser } = req.body;
   try {
     const username = await getUsername(req.user.id);
-    const r = await pool.query(
-      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, background_color, is_reply, is_published, scheduled_at, tagged_user_id)
-       VALUES ($1,$2,'text',$3,$4,FALSE,TRUE,$5,$6) RETURNING *`,
-      [req.user.id, username, textContent || '', backgroundColor || null, scheduledAt || null, taggedUser || null]
+    const postId = uuidv4();
+    await pool.query(
+      `INSERT INTO posts (id, sender_id, sender_username, post_format, text_content, background_color, is_reply, is_published, scheduled_at, tagged_user_id)
+       VALUES ($1,$2,$3,'text',$4,$5,FALSE,TRUE,$6,$7)`,
+      [postId, req.user.id, username, textContent || '', backgroundColor || null, scheduledAt || null, taggedUser || null]
     );
-    const post = r.rows[0];
+    const post = (await pool.query('SELECT * FROM posts WHERE id = $1', [postId])).rows[0];
     await syncHashtags(post.id, extractHashtags(textContent));
     await syncMentionsAndNotify(post.id, extractMentionCandidates(textContent), req.user.id, username);
     await notifyTaggedUser(post.id, taggedUser, req.user.id, username);
     await notifyFollowersOfNewPost(post.id, req.user.id, username, 'text');
-    return res.status(201).json({ data: { ...r.rows[0], media_files: [] } });
+    return res.status(201).json({ data: { ...post, media_files: [] } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -516,19 +518,21 @@ router.post('/image', authMw, async (req, res) => {
   const { caption, imageUrls, scheduledAt, taggedUser } = req.body;
   try {
     const username = await getUsername(req.user.id);
-    const r = await pool.query(
-      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, is_reply, is_published, scheduled_at, tagged_user_id)
-       VALUES ($1,$2,'image',$3,FALSE,TRUE,$4,$5) RETURNING *`,
-      [req.user.id, username, caption || '', scheduledAt || null, taggedUser || null]
+    const postId = uuidv4();
+    await pool.query(
+      `INSERT INTO posts (id, sender_id, sender_username, post_format, text_content, is_reply, is_published, scheduled_at, tagged_user_id)
+       VALUES ($1,$2,$3,'image',$4,FALSE,TRUE,$5,$6)`,
+      [postId, req.user.id, username, caption || '', scheduledAt || null, taggedUser || null]
     );
-    const post = r.rows[0];
+    const post = (await pool.query('SELECT * FROM posts WHERE id = $1', [postId])).rows[0];
     const mediaFiles = [];
     for (const url of imageUrls || []) {
-      const mr = await pool.query(
-        'INSERT INTO media_files (post_id, media_type, image_file) VALUES ($1,$2,$3) RETURNING *',
-        [post.id, 'image', url]
+      const mediaId = uuidv4();
+      await pool.query(
+        'INSERT INTO media_files (id, post_id, media_type, image_file) VALUES ($1,$2,$3,$4)',
+        [mediaId, post.id, 'image', url]
       );
-      mediaFiles.push(mr.rows[0]);
+      mediaFiles.push((await pool.query('SELECT * FROM media_files WHERE id = $1', [mediaId])).rows[0]);
     }
     await syncHashtags(post.id, extractHashtags(caption));
     await syncMentionsAndNotify(post.id, extractMentionCandidates(caption), req.user.id, username);
@@ -545,21 +549,24 @@ router.post('/audio', authMw, async (req, res) => {
   const { audioUrl, caption, scheduledAt, taggedUser } = req.body;
   try {
     const username = await getUsername(req.user.id);
-    const r = await pool.query(
-      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, audio_content, is_reply, is_published, scheduled_at, tagged_user_id)
-       VALUES ($1,$2,'audio',$3,$4,FALSE,TRUE,$5,$6) RETURNING *`,
-      [req.user.id, username, caption || '', audioUrl, scheduledAt || null, taggedUser || null]
+    const postId = uuidv4();
+    await pool.query(
+      `INSERT INTO posts (id, sender_id, sender_username, post_format, text_content, audio_content, is_reply, is_published, scheduled_at, tagged_user_id)
+       VALUES ($1,$2,$3,'audio',$4,$5,FALSE,TRUE,$6,$7)`,
+      [postId, req.user.id, username, caption || '', audioUrl, scheduledAt || null, taggedUser || null]
     );
-    const post = r.rows[0];
-    const mr = await pool.query(
-      'INSERT INTO media_files (post_id, media_type, audio_file) VALUES ($1,$2,$3) RETURNING *',
-      [post.id, 'audio', audioUrl]
+    const post = (await pool.query('SELECT * FROM posts WHERE id = $1', [postId])).rows[0];
+    const mediaId = uuidv4();
+    await pool.query(
+      'INSERT INTO media_files (id, post_id, media_type, audio_file) VALUES ($1,$2,$3,$4)',
+      [mediaId, post.id, 'audio', audioUrl]
     );
+    const media = (await pool.query('SELECT * FROM media_files WHERE id = $1', [mediaId])).rows[0];
     await syncHashtags(post.id, extractHashtags(caption));
     await syncMentionsAndNotify(post.id, extractMentionCandidates(caption), req.user.id, username);
     await notifyTaggedUser(post.id, taggedUser, req.user.id, username);
     await notifyFollowersOfNewPost(post.id, req.user.id, username, 'audio');
-    return res.status(201).json({ data: { ...post, media_files: [mr.rows[0]] } });
+    return res.status(201).json({ data: { ...post, media_files: [media] } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -570,21 +577,24 @@ router.post('/video', authMw, async (req, res) => {
   const { videoUrl, caption, scheduledAt, taggedUser } = req.body;
   try {
     const username = await getUsername(req.user.id);
-    const r = await pool.query(
-      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, video_content, is_reply, is_published, scheduled_at, tagged_user_id)
-       VALUES ($1,$2,'video',$3,$4,FALSE,TRUE,$5,$6) RETURNING *`,
-      [req.user.id, username, caption || '', videoUrl, scheduledAt || null, taggedUser || null]
+    const postId = uuidv4();
+    await pool.query(
+      `INSERT INTO posts (id, sender_id, sender_username, post_format, text_content, video_content, is_reply, is_published, scheduled_at, tagged_user_id)
+       VALUES ($1,$2,$3,'video',$4,$5,FALSE,TRUE,$6,$7)`,
+      [postId, req.user.id, username, caption || '', videoUrl, scheduledAt || null, taggedUser || null]
     );
-    const post = r.rows[0];
-    const mr = await pool.query(
-      'INSERT INTO media_files (post_id, media_type, video_file) VALUES ($1,$2,$3) RETURNING *',
-      [post.id, 'video', videoUrl]
+    const post = (await pool.query('SELECT * FROM posts WHERE id = $1', [postId])).rows[0];
+    const mediaId = uuidv4();
+    await pool.query(
+      'INSERT INTO media_files (id, post_id, media_type, video_file) VALUES ($1,$2,$3,$4)',
+      [mediaId, post.id, 'video', videoUrl]
     );
+    const media = (await pool.query('SELECT * FROM media_files WHERE id = $1', [mediaId])).rows[0];
     await syncHashtags(post.id, extractHashtags(caption));
     await syncMentionsAndNotify(post.id, extractMentionCandidates(caption), req.user.id, username);
     await notifyTaggedUser(post.id, taggedUser, req.user.id, username);
     await notifyFollowersOfNewPost(post.id, req.user.id, username, 'video');
-    return res.status(201).json({ data: { ...post, media_files: [mr.rows[0]] } });
+    return res.status(201).json({ data: { ...post, media_files: [media] } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
   }
@@ -608,17 +618,18 @@ router.post('/:postId/comments', authMw, async (req, res) => {
       );
       parentId = parentR.rows[0]?.id || null;
     }
-    const r = await pool.query(
-      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, audio_content, is_reply, previous_post_id, parent_comment_id, is_published)
-       VALUES ($1,$2,$3,$4,$5,TRUE,$6,$7,TRUE) RETURNING *`,
-      [req.user.id, username,
+    const commentId = uuidv4();
+    await pool.query(
+      `INSERT INTO posts (id, sender_id, sender_username, post_format, text_content, audio_content, is_reply, previous_post_id, parent_comment_id, is_published)
+       VALUES ($1,$2,$3,$4,$5,$6,TRUE,$7,$8,TRUE)`,
+      [commentId, req.user.id, username,
        audioUrl ? 'audio' : 'text',
        comment || '',
        audioUrl || null,
        postId,
        parentId]
     );
-    const created = r.rows[0];
+    const created = (await pool.query('SELECT * FROM posts WHERE id = $1', [commentId])).rows[0];
     await syncHashtags(created.id, extractHashtags(comment));
     await syncMentionsAndNotify(created.id, extractMentionCandidates(comment), req.user.id, username);
     // Notify post owner (not self)
@@ -626,8 +637,8 @@ router.post('/:postId/comments', authMw, async (req, res) => {
     const ownerId = postR.rows[0]?.sender_id;
     if (ownerId && ownerId !== req.user.id) {
       await pool.query(
-        `INSERT INTO notifications (user_id, type, payload) VALUES ($1,'comment',$2)`,
-        [ownerId, JSON.stringify({ actor_id: req.user.id, actor_username: username, post_id: postId, message: `${username} commented on your post` })]
+        `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'comment',$3)`,
+        [uuidv4(), ownerId, JSON.stringify({ actor_id: req.user.id, actor_username: username, post_id: postId, message: `${username} commented on your post` })]
       );
     }
     return res.status(201).json({ data: created });
@@ -642,12 +653,11 @@ router.put('/:postId/comments/:commentId', authMw, async (req, res) => {
     const username = await getUsername(req.user.id);
     const r = await pool.query(
       `UPDATE posts SET text_content = $1
-       WHERE id = $2 AND sender_id = $3 AND is_reply = TRUE AND previous_post_id = $4
-       RETURNING *`,
+       WHERE id = $2 AND sender_id = $3 AND is_reply = TRUE AND previous_post_id = $4`,
       [comment || '', req.params.commentId, req.user.id, req.params.postId]
     );
-    if (!r.rows.length) return res.status(404).json({ errors: { detail: 'Comment not found' } });
-    const updated = r.rows[0];
+    if (!r.rowCount) return res.status(404).json({ errors: { detail: 'Comment not found' } });
+    const updated = (await pool.query('SELECT * FROM posts WHERE id = $1', [req.params.commentId])).rows[0];
     await syncHashtags(updated.id, extractHashtags(comment));
     await syncMentionsAndNotify(updated.id, extractMentionCandidates(comment), req.user.id, username);
     return res.json({ data: updated });
@@ -667,12 +677,13 @@ router.post('/:postId/repost', authMw, async (req, res) => {
       req.params.postId,
     ]);
     const targetPostId = targetR.rows[0]?.repost_of || req.params.postId;
-    const r = await pool.query(
-      `INSERT INTO posts (sender_id, sender_username, post_format, text_content, is_reply, is_published, scheduled_at, repost_of)
-       VALUES ($1,$2,'repost',$3,FALSE,TRUE,$4,$5) RETURNING *`,
-      [req.user.id, username, comment || '', scheduledAt || null, targetPostId]
+    const postId = uuidv4();
+    await pool.query(
+      `INSERT INTO posts (id, sender_id, sender_username, post_format, text_content, is_reply, is_published, scheduled_at, repost_of)
+       VALUES ($1,$2,$3,'repost',$4,FALSE,TRUE,$5,$6)`,
+      [postId, req.user.id, username, comment || '', scheduledAt || null, targetPostId]
     );
-    const post = r.rows[0];
+    const post = (await pool.query('SELECT * FROM posts WHERE id = $1', [postId])).rows[0];
     await syncHashtags(post.id, extractHashtags(comment));
     await syncMentionsAndNotify(post.id, extractMentionCandidates(comment), req.user.id, username);
     const enriched = await enrichPosts([post], req.user.id);
@@ -699,9 +710,9 @@ router.post('/:postId/react', authMw, async (req, res) => {
       );
     } else {
       await pool.query(
-        `INSERT INTO post_reactions (post_id, user_id, reaction) VALUES ($1,$2,$3)
-         ON CONFLICT (post_id, user_id) DO UPDATE SET reaction = $3`,
-        [postId, req.user.id, reaction]
+        `INSERT INTO post_reactions (id, post_id, user_id, reaction) VALUES ($1,$2,$3,$4)
+         ON DUPLICATE KEY UPDATE reaction = VALUES(reaction)`,
+        [uuidv4(), postId, req.user.id, reaction]
       );
       // Notify post owner (not self)
       const postR = await pool.query('SELECT sender_id FROM posts WHERE id=$1', [postId]);
@@ -710,13 +721,13 @@ router.post('/:postId/react', authMw, async (req, res) => {
         const actorP = await pool.query('SELECT username FROM profiles WHERE user_id=$1', [req.user.id]);
         const actorUsername = actorP.rows[0]?.username || 'Someone';
         await pool.query(
-          `INSERT INTO notifications (user_id, type, payload) VALUES ($1,'reaction',$2)`,
-          [ownerId, JSON.stringify({ actor_id: req.user.id, actor_username: actorUsername, post_id: postId, reaction, message: `${actorUsername} reacted ${reaction} to your post` })]
+          `INSERT INTO notifications (id, user_id, type, payload) VALUES ($1,$2,'reaction',$3)`,
+          [uuidv4(), ownerId, JSON.stringify({ actor_id: req.user.id, actor_username: actorUsername, post_id: postId, reaction, message: `${actorUsername} reacted ${reaction} to your post` })]
         );
       }
     }
     const cnt = await pool.query(
-      'SELECT COUNT(*)::int AS count FROM post_reactions WHERE post_id = $1',
+      'SELECT COUNT(*) AS count FROM post_reactions WHERE post_id = $1',
       [postId]
     );
     await pool.query('UPDATE posts SET like_count = $1 WHERE id = $2', [cnt.rows[0].count, postId]);
@@ -730,7 +741,7 @@ router.post('/:postId/react', authMw, async (req, res) => {
 router.post('/:postId/bookmark', authMw, async (req, res) => {
   try {
     await pool.query(
-      'INSERT INTO post_bookmarks (post_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      'INSERT IGNORE INTO post_bookmarks (post_id, user_id) VALUES ($1,$2)',
       [req.params.postId, req.user.id]
     );
     return res.status(201).json({ success: true });
@@ -785,9 +796,9 @@ router.post('/:postId/share', authMw, async (req, res) => {
     );
     if (!already.rows.length) {
       await pool.query(
-        `INSERT INTO posts (sender_id, sender_username, post_format, text_content, is_reply, is_published, repost_of)
-         VALUES ($1,$2,'repost','',FALSE,TRUE,$3)`,
-        [req.user.id, username, postId]
+        `INSERT INTO posts (id, sender_id, sender_username, post_format, text_content, is_reply, is_published, repost_of)
+         VALUES ($1,$2,$3,'repost','',FALSE,TRUE,$4)`,
+        [uuidv4(), req.user.id, username, postId]
       );
     }
     return res.status(201).json({ message: 'Post shared', data: {} });
@@ -797,15 +808,15 @@ router.post('/:postId/share', authMw, async (req, res) => {
 });
 
 // POST /posts/:postId/view — records a distinct-viewer impression. Safe to
-// call repeatedly for the same viewer (ON CONFLICT DO NOTHING keeps
-// view_count as a count of unique people, not raw page-loads).
+// call repeatedly for the same viewer (INSERT IGNORE keeps view_count as a
+// count of unique people, not raw page-loads).
 router.post('/:postId/view', authMw, async (req, res) => {
   try {
     const inserted = await pool.query(
-      'INSERT INTO post_views (post_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING post_id',
+      'INSERT IGNORE INTO post_views (post_id, user_id) VALUES ($1,$2)',
       [req.params.postId, req.user.id]
     );
-    const isNewView = inserted.rows.length > 0;
+    const isNewView = inserted.rowCount > 0;
     if (isNewView) {
       await pool.query('UPDATE posts SET view_count = view_count + 1 WHERE id = $1', [req.params.postId]);
     }

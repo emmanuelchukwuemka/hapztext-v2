@@ -40,10 +40,11 @@ router.put('/me', authMw, async (req, res) => {
   }
   values.push(req.user.id);
   try {
-    const r = await pool.query(
-      `UPDATE profiles SET ${updates.join(', ')}, updated_at = NOW() WHERE user_id = $${idx} RETURNING *`,
+    await pool.query(
+      `UPDATE profiles SET ${updates.join(', ')}, updated_at = NOW() WHERE user_id = $${idx}`,
       values
     );
+    const r = await pool.query('SELECT * FROM profiles WHERE user_id = $1', [req.user.id]);
     return res.json({ data: r.rows[0] || {} });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });
