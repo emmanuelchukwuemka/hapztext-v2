@@ -35,31 +35,40 @@ app.use('/stickers', require('./routes/stickers'));
 app.use('/emojis', require('./routes/emojis'));
 app.use('/media', require('./routes/media'));
 app.use('/reports', require('./routes/reports'));
-// The dashboard's own JS calls its API at the absolute path "/api/admin/...".
-// Passenger forwards the mount prefix unstripped, so on a path-mounted
-// deployment (BASE_PATH set) the inner app only ever sees that prefix
-// already removed — i.e. "/admin/..." — while on a root-mounted deployment
-// (BASE_PATH unset) it sees the untouched "/api/admin/...". Static files are
-// registered *before* the API router at this same path (not a separate one)
-// so the dashboard's own login-page HTML/JS/CSS load without hitting the
-// router's blanket auth middleware — express.static calls next() for any
-// path that isn't a real file on disk, which is every actual API route.
-const adminMountPath = process.env.BASE_PATH ? '/admin' : '/api/admin';
-app.use(adminMountPath, express.static(path.join(__dirname, 'public/admin')));
-app.use(adminMountPath, require('./routes/admin'));
+// Static files are registered *before* the API router at this same path (not
+// a separate one) so the dashboard's own login-page HTML/JS/CSS load without
+// hitting the router's blanket auth middleware — express.static calls
+// next() for any path that isn't a real file on disk, which is every actual
+// API route (the dashboard's own JS calls its API at the absolute path
+// "/api/admin/...", which the rootApp middleware below normalizes down to
+// "/admin/..." before it ever reaches here).
+app.use('/admin', express.static(path.join(__dirname, 'public/admin')));
+app.use('/admin', require('./routes/admin'));
 
 app.use((err, req, res, _next) => {
   console.error(err);
   res.status(500).json({ errors: { detail: err.message || 'Internal server error' } });
 });
 
-// Path-mounted deployments (e.g. cPanel's Passenger serving this app at
-// tizaah.com/api instead of its own subdomain) forward the request with the
-// mount prefix still in req.url — Passenger doesn't strip it for Node apps —
-// so every route above would 404 unless this app is itself mounted under
-// that same prefix. BASE_PATH is empty (root-mounted) everywhere else.
+// This one app answers at two different Passenger mounts on the same cPanel
+// vhost — tizaah.com/api/* (the general REST API, matching the Flutter
+// client's BACKEND_URL) and tizaah.com/admin/* (the dashboard) — and
+// Passenger forwards requests with whichever mount prefix matched still
+// present in req.url instead of stripping it. Stripping a leading "/api"
+// here (and only that — "/admin" requests pass through untouched, already
+// matching the routes above) lets one codebase serve both mounts correctly,
+// and also happens to keep working unmodified on a plain root-mounted
+// deployment (e.g. Render), where the dashboard's own "/api/admin/..."
+// fetches arrive as that literal, real path with nothing to strip from the
+// rest of the routes.
 const rootApp = express();
-rootApp.use(process.env.BASE_PATH || '/', app);
+rootApp.use((req, _res, next) => {
+  if (req.url === '/api' || req.url.startsWith('/api/')) {
+    req.url = req.url.slice(4) || '/';
+  }
+  next();
+});
+rootApp.use(app);
 
 const pool = require('./db');
 
