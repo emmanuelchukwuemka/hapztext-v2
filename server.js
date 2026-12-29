@@ -43,6 +43,14 @@ app.use((err, req, res, _next) => {
   res.status(500).json({ errors: { detail: err.message || 'Internal server error' } });
 });
 
+// Path-mounted deployments (e.g. cPanel's Passenger serving this app at
+// tizaah.com/api instead of its own subdomain) forward the request with the
+// mount prefix still in req.url — Passenger doesn't strip it for Node apps —
+// so every route above would 404 unless this app is itself mounted under
+// that same prefix. BASE_PATH is empty (root-mounted) everywhere else.
+const rootApp = express();
+rootApp.use(process.env.BASE_PATH || '/', app);
+
 const pool = require('./db');
 
 async function initializeDatabase() {
@@ -55,7 +63,7 @@ async function initializeDatabase() {
   }
 }
 
-const httpServer = http.createServer(app);
+const httpServer = http.createServer(rootApp);
 const io = new SocketIOServer(httpServer, { cors: { origin: '*' } });
 require('./realtime/livestream')(io);
 require('./realtime/presence').attach(io);
