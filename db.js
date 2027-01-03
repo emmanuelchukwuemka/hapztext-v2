@@ -38,7 +38,9 @@ const rawPool = mysql.createPool({
       return s === null ? null : s === '1';
     }
     if (field.type === 'JSON') {
-      const s = field.string();
+      // Explicit utf8: mysql2 otherwise decodes JSON columns as binary, which
+      // garbles emoji and accented characters.
+      const s = field.string('utf8');
       return s === null ? null : JSON.parse(s);
     }
     return next();

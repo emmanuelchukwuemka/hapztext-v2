@@ -89,7 +89,7 @@
     btn.disabled = true;
     btn.innerHTML = '<span class="btn-spinner"></span>';
     try {
-      const res = await fetch(API + '/auth/login', {
+      const res = await fetch(API + '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -137,7 +137,7 @@
 
   function connectSocket() {
     try {
-      socket = io({ transports: ['websocket', 'polling'] });
+      socket = io({ path: '/api/socket.io', transports: ['websocket', 'polling'] });
       socket.on('connect', () => socket.emit('authenticate', token));
       socket.on('call:age_alert', (payload) => {
         toast(`⚠ Age alert on a live call — ${payload?.reason || 'mismatch detected'}`, 'error');
@@ -508,7 +508,7 @@
   async function uploadAdminFile(file) {
     const form = new FormData();
     form.append('file', file);
-    const res = await fetch(API + '/media/upload', {
+    const res = await fetch(API + '/api/media/upload', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
       body: form,

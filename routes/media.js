@@ -25,7 +25,11 @@ router.post('/upload', authMw, upload.single('file'), async (req, res) => {
       `INSERT INTO media_blobs (id, mime_type, data, size_bytes) VALUES ($1,$2,$3,$4)`,
       [id, mimeType, buffer, buffer.length]
     );
-    const url = `${req.protocol}://${req.get('host')}/media/${id}`;
+    // server.js strips a leading "/api" from req.url before routing, but the
+    // public URL still needs it on deployments mounted there (tizaah.com/api)
+    // or the link 404s. originalUrl keeps whatever the client really asked for.
+    const mount = req.originalUrl.startsWith('/api/') ? '/api' : '';
+    const url = `${req.protocol}://${req.get('host')}${mount}/media/${id}`;
     return res.status(201).json({ data: { url, id } });
   } catch (e) {
     return res.status(500).json({ errors: { detail: e.message } });

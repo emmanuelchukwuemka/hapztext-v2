@@ -87,6 +87,17 @@ const io = new SocketIOServer(httpServer, { cors: { origin: '*' } });
 require('./realtime/livestream')(io);
 require('./realtime/presence').attach(io);
 
+// Socket.IO hooks the HTTP server directly, ahead of rootApp, so it never sees
+// the "/api" stripping above and ignores /api/socket.io on the cPanel mount.
+// Normalize that one path first, for both plain requests and WebSocket
+// upgrades. Must stay after the SocketIOServer is created: it re-registers the
+// existing 'request' listeners, and these have to run before its own.
+const stripSocketMount = (req) => {
+  if (req.url.startsWith('/api/socket.io')) req.url = req.url.slice(4);
+};
+httpServer.prependListener('request', stripSocketMount);
+httpServer.prependListener('upgrade', stripSocketMount);
+
 const PORT = process.env.PORT || 3000;
 initializeDatabase().then(() => {
   httpServer.listen(PORT, () => console.log(`Hapzo backend running on port ${PORT}`));
